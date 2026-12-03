@@ -2,6 +2,8 @@
 
 Anybeat is a browser-based music timeline built for DBM180, a course project exploring AI music generation. Open a saved song from the Song dropdown, create a new song, or import a MIDI file. Edit note blocks, choose instruments, and play individual tracks or the full mix. Click the ruler or drag the playhead while stopped or paused to choose where playback starts.
 
+test test test 
+
 ## Run locally
 
 With Docker Compose installed, run this from the project root.
