@@ -7,6 +7,13 @@ export type SongSummary = {
 
 export type SavedSong = Song & { id: string };
 
+export type ImageSongResult = {
+    description: string;
+    feeling: string;
+    musicPrompt: string;
+    song: SavedSong;
+};
+
 async function request(path: string, options?: RequestInit, timeoutMs = 15_000) {
     const response = await fetch(`/api/songs${path}`, {
         ...options,
@@ -54,5 +61,24 @@ export async function generateSong(prompt: string, provider: GenerationProvider)
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt }),
     }, timeoutMs);
+    return response.json();
+}
+
+export async function generateSongFromImage(image: File): Promise<ImageSongResult> {
+    const form = new FormData();
+    form.append("image", image);
+    const response = await request("/generate/from-image", {
+        method: "POST",
+        body: form,
+    }, 180_000);
+    return response.json();
+}
+
+export async function editSong(id: string, prompt: string): Promise<SavedSong> {
+    const response = await request(`/${encodeURIComponent(id)}/edit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt }),
+    }, 110_000);
     return response.json();
 }

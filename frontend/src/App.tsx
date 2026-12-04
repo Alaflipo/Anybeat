@@ -7,8 +7,8 @@ import SoundTimeline from "./SoundTimeline";
 import type { SoundBlock, SoundTrack } from "./SoundTimeline";
 import type { Song } from "./song";
 import { importMidi } from "./importMidi";
-import { generateSong, listSongs, loadSong, saveSong } from "./songApi";
-import type { GenerationProvider, SavedSong, SongSummary } from "./songApi";
+import { editSong, generateSong, generateSongFromImage, listSongs, loadSong, saveSong } from "./songApi";
+import type { GenerationProvider, ImageSongResult, SavedSong, SongSummary } from "./songApi";
 
 type OperationStatus = { kind: "pending" | "success" | "error"; message: string };
 type Editor = { song: Song; saved?: { id: string; tracks: Song["tracks"] } };
@@ -46,12 +46,17 @@ export default function App() {
     const [generationPrompt, setGenerationPrompt] = useState("");
     const [generationProvider, setGenerationProvider] = useState<GenerationProvider>("ollama");
     const [generationStatus, setGenerationStatus] = useState<OperationStatus | null>(null);
+    const [imageFile, setImageFile] = useState<File | null>(null);
+    const [imageInterpretation, setImageInterpretation] = useState<Omit<ImageSongResult, "song"> | null>(null);
+    const [editPrompt, setEditPrompt] = useState("");
+    const [editStatus, setEditStatus] = useState<OperationStatus | null>(null);
     const [generatedToOpen, setGeneratedToOpen] = useState<{
         song: SavedSong;
         discardedTracks?: Song["tracks"];
     } | null>(null);
     const [replacement, setReplacement] = useState<ProtectedAction | null>(null);
     const fileInput = useRef<HTMLInputElement>(null);
+    const imageInput = useRef<HTMLInputElement>(null);
     const nextUntitled = useRef(1);
     const song = editor?.song;
     const savedId = editor?.saved?.id;
@@ -59,7 +64,8 @@ export default function App() {
     const isOpening = libraryLoading || openStatus?.kind === "pending";
     const busy = isOpening || saveStatus?.kind === "pending";
     const isGenerating = generationStatus?.kind === "pending";
-    const replacementBusy = busy || isGenerating;
+    const isEditing = editStatus?.kind === "pending";
+    const replacementBusy = busy || isGenerating || isEditing;
 
     useEffect(() => {
         let cancelled = false;
@@ -98,6 +104,8 @@ export default function App() {
             setEditor(next);
             setEditorVersion((version) => version + 1);
             setSaveStatus(null);
+            setEditPrompt("");
+            setEditStatus(null);
             setOpenStatus(null);
         } catch (cause) {
             setOpenStatus({
@@ -157,8 +165,70 @@ export default function App() {
         }
     }
 
-    async function saveCurrentSong(): Promise<boolean> {
-        if (!song || busy) return false;
+    async function startImageGeneration(
+        image: File,
+        discardedTracks?: Song["tracks"],
+    ) {
+        setImageInterpretation(null);
+        setGenerationStatus({ kind: "pending", message: "Interpreting the image and generating your Song…" });
+        try {
+            const result = await generateSongFromImage(image);
+            addSongToLibrary({ id: result.song.id, name: result.song.name });
+            setImageInterpretation({
+                description: result.description,
+                feeling: result.feeling,
+                musicPrompt: result.musicPrompt,
+            });
+            setGenerationStatus({ kind: "success", message: `Song ready and saved: “${result.song.name}”.` });
+            setImageFile(null);
+            setGeneratedToOpen({ song: result.song, discardedTracks });
+        } catch (cause) {
+            setGenerationStatus({
+                kind: "error",
+                message: cause instanceof Error ? cause.message : "Could not create a Song from this image.",
+            });
+        }
+    }
+
+    function requestImageGeneration() {
+        if (replacementBusy || !imageFile) return;
+        const image = imageFile;
+        if (isUnsaved) {
+            setSaveStatus(null);
+            setReplacement({ run: (save) => startImageGeneration(image, save ? undefined : song?.tracks) });
+        } else {
+            void startImageGeneration(image);
+        }
+    }
+
+    async function requestSongEdit() {
+        if (replacementBusy || !song || !editPrompt.trim()) return;
+        const prompt = editPrompt.trim();
+
+        const id = !savedId || isUnsaved ? await saveCurrentSong() : savedId;
+        if (!id) return;
+
+        setEditStatus({ kind: "pending", message: `Editing “${song.name}”…` });
+        try {
+            const edited = await editSong(id, prompt);
+            setEditor({
+                song: edited,
+                saved: { id: edited.id, tracks: edited.tracks },
+            });
+            setEditorVersion((version) => version + 1);
+            addSongToLibrary({ id: edited.id, name: edited.name });
+            setEditPrompt("");
+            setEditStatus({ kind: "success", message: `Song updated: “${edited.name}”.` });
+        } catch (cause) {
+            setEditStatus({
+                kind: "error",
+                message: cause instanceof Error ? cause.message : "Could not edit this Song. Try again.",
+            });
+        }
+    }
+
+    async function saveCurrentSong(): Promise<string | null> {
+        if (!song || busy) return null;
         const { name } = song;
         setSaveStatus({ kind: "pending", message: `Saving “${name}”…` });
         try {
@@ -169,10 +239,10 @@ export default function App() {
             });
             addSongToLibrary(saved);
             setSaveStatus({ kind: "success", message: `Song saved: ${name}.` });
-            return true;
+            return saved.id;
         } catch {
             setSaveStatus({ kind: "error", message: `Could not save “${name}”. Try again.` });
-            return false;
+            return null;
         }
     }
 
@@ -334,6 +404,64 @@ export default function App() {
                 {generationStatus && (
                     <Alert severity={generationStatus.kind === "pending" ? "info" : generationStatus.kind} sx={{ mb: 2 }}>
                         {generationStatus.message}
+                    </Alert>
+                )}
+                <Stack direction="row" useFlexGap spacing={2} sx={{ alignItems: "center", flexWrap: "wrap", mb: 2 }}>
+                    <Button
+                        variant="outlined"
+                        disabled={replacementBusy}
+                        onClick={() => imageInput.current?.click()}
+                    >{imageFile ? "Choose another image" : "Choose image"}</Button>
+                    <input
+                        ref={imageInput}
+                        type="file"
+                        accept="image/jpeg,image/png,image/gif,image/webp,.jpg,.jpeg,.png,.gif,.webp"
+                        hidden
+                        onChange={(event) => {
+                            const file = event.target.files?.[0] ?? null;
+                            event.target.value = "";
+                            setImageFile(file);
+                            setImageInterpretation(null);
+                        }}
+                    />
+                    {imageFile && <Typography variant="body2">{imageFile.name}</Typography>}
+                    <Button
+                        variant="contained"
+                        disabled={replacementBusy || !imageFile}
+                        onClick={requestImageGeneration}
+                    >Create song from image</Button>
+                    <Typography variant="caption" color="text.secondary">JPEG, PNG, GIF or WebP · up to 10 MB</Typography>
+                </Stack>
+                {imageInterpretation && (
+                    <Alert severity="info" sx={{ mb: 2 }}>
+                        <Typography variant="subtitle2">Image interpretation</Typography>
+                        <Typography variant="body2"><strong>Meaning:</strong> {imageInterpretation.description}</Typography>
+                        <Typography variant="body2"><strong>Feeling:</strong> {imageInterpretation.feeling}</Typography>
+                        <Typography variant="body2"><strong>Music direction:</strong> {imageInterpretation.musicPrompt}</Typography>
+                    </Alert>
+                )}
+                <Stack direction="row" useFlexGap spacing={2} sx={{ alignItems: "flex-start", flexWrap: "wrap", mb: 2 }}>
+                    <TextField
+                        multiline
+                        minRows={2}
+                        size="small"
+                        label="Edit current song"
+                        placeholder="Add a piano melody and keep the drums unchanged"
+                        value={editPrompt}
+                        slotProps={{ htmlInput: { maxLength: 500 } }}
+                        disabled={!song || replacementBusy}
+                        onChange={(event) => setEditPrompt(event.target.value)}
+                        sx={{ width: "min(100%, 450px)" }}
+                    />
+                    <Button
+                        variant="contained"
+                        disabled={!song || replacementBusy || !editPrompt.trim()}
+                        onClick={() => void requestSongEdit()}
+                    >Edit song</Button>
+                </Stack>
+                {editStatus && (
+                    <Alert severity={editStatus.kind === "pending" ? "info" : editStatus.kind} sx={{ mb: 2 }}>
+                        {editStatus.message}
                     </Alert>
                 )}
                 {libraryLoading && <Typography role="status" sx={{ mb: 2 }}>Loading saved songs…</Typography>}

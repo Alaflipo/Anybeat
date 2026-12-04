@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.pytest_cache/
+.venv/
+venv/
+data/
+test_*.py
+requirements-dev.txt
+model_playground.ipynb

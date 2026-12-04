@@ -48,6 +48,15 @@ curl -X POST http://localhost:8000/api/songs/generate/ollama \
 
 The Provider dropdown defaults to Ollama. OpenAI remains available in the dropdown.
 
+## Generate a song from an image
+
+Upload a JPEG, PNG, GIF, or WebP image to the backend. The endpoint asks the OpenAI vision model for a description, emotional impression, and musical direction, then uses that interpretation to generate and save a Song. It returns the interpretation alongside the saved Song. Image uploads are limited to 10 MB. Set `OPENAI_VISION_MODEL` to override the default `gpt-6.2-astra` model.
+
+```sh
+curl -X POST http://localhost:8000/api/songs/generate/from-image \
+  -F "image=@./picture.jpg"
+```
+
 ## Populate the database with some demo songs: 
 
 `docker compose exec backend python -m import_demo_songs`

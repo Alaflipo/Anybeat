@@ -9,13 +9,8 @@ from pathlib import Path
 from typing import Annotated, Iterator, Self
 from uuid import uuid4
 
-import httpx
-import ollama
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
-
-router = APIRouter(prefix="/api/songs", tags=["songs"])
-
 
 class SongData(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
@@ -185,7 +180,7 @@ SONG_SCHEMA = {
 
 SONG_INSTRUCTIONS = (
     "Compose a playable Anybeat Song matching the user's musical idea. "
-    "Restrict to model from 4 to 16 seconds in length, with no more than 10 tracks, and at least one track containing note blocks. "
+    "Restrict to model from 4 to 8 seconds in length, with no more than 10 tracks, and at least one track containing note blocks. "
     "Use instruments drum-kit, program:0 through program:127, or drum:35 through drum:81. "
     "The note field is always a MIDI pitch name such as C4 or F#3, including for drum hits; "
     "drum:36 is an instrument identifier, never a note. Give tracks unique IDs and blocks unique IDs "
@@ -193,105 +188,18 @@ SONG_INSTRUCTIONS = (
     "Use null velocity when no velocity is needed."
 )
 
-
-def generate_song(prompt: str) -> Song:
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=503, detail="Song generation is not configured")
-    model = os.environ.get("OPENAI_SONG_MODEL", "gpt-6.2-sol")
-    try:
-        response = httpx.post(
-            "https://api.openai.com/v1/responses",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": model,
-                "instructions": SONG_INSTRUCTIONS,
-                "input": prompt,
-                "max_output_tokens": 6000,
-                "text": {"format": {"type": "json_schema", "name": "song", "strict": True, "schema": SONG_SCHEMA}},
-            },
-            timeout=90,
-        )
-        response.raise_for_status()
-        result = response.json()
-        if not isinstance(result, dict):
-            raise ValueError("Unexpected OpenAI response")
-        if result.get("status") != "completed":
-            raise ValueError("Response did not complete")
-        text = next(
-            content["text"]
-            for item in result["output"]
-            if item["type"] == "message"
-            for content in item["content"]
-            if content["type"] == "output_text"
-        )
-        song = Song.model_validate_json(text)
-        # if not 4 <= song.loopSeconds <= 16 or len(song.tracks) > 4 or not any(track.blocks for track in song.tracks):
-        #     raise ValueError("Generated song exceeds arrangement limits")
-        return song
-    except (httpx.HTTPError, ValueError, ValidationError, KeyError, StopIteration, TypeError, IndexError):
-        raise HTTPException(status_code=502, detail="Song generation failed") from None
-
-
-def generate_song_with_ollama(prompt: str) -> Song:
-    model = os.environ.get("OLLAMA_MODEL", "qwen3.5:2b")
-    base_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
-    client = ollama.Client(host=base_url, timeout=120.0)
-    try:
-        response = client.chat(
-            model=model,
-            messages=[
-                {"role": "system", "content": SONG_INSTRUCTIONS},
-                {"role": "user", "content": prompt},
-            ],
-            format=SONG_SCHEMA,
-            options={"temperature": 0},
-            stream=False,
-            think=False,
-        )
-        return Song.model_validate_json(response.message.content)
-    except ConnectionError:
-        raise HTTPException(
-            status_code=503,
-            detail="Ollama is unavailable. Check that it is running and reachable from the backend.",
-        ) from None
-    except ollama.ResponseError as error:
-        if error.status_code == 404:
-            detail = f"Ollama model '{model}' is unavailable. Pull it with `ollama pull {model}`."
-            status_code = 503
-        else:
-            detail = "Ollama could not generate a Song."
-            status_code = 502
-        raise HTTPException(status_code=status_code, detail=detail) from None
-    except httpx.TimeoutException:
-        raise HTTPException(
-            status_code=504,
-            detail="Ollama generation timed out after 120 seconds. Try again.",
-        ) from None
-    except (ValidationError, ValueError, TypeError, AttributeError):
-        raise HTTPException(
-            status_code=502,
-            detail="Ollama returned invalid Song data. Try generating again.",
-        ) from None
-    except httpx.HTTPError:
-        raise HTTPException(
-            status_code=503,
-            detail="Ollama is unavailable. Check that it is running and reachable from the backend.",
-        ) from None
-    finally:
-        client.close()
-
-
-@router.post("/generate", status_code=201, response_model_exclude_none=True)
-def generate_and_save_song(data: GenerationRequest, request: Request) -> SavedSong:
-    song = generate_song(data.prompt)
-    return save_song(song, request.app.state.song_db_path, data.prompt)
-
-
-@router.post("/generate/ollama", status_code=201, response_model_exclude_none=True)
-def generate_and_save_song_with_ollama(data: GenerationRequest, request: Request) -> SavedSong:
-    song = generate_song_with_ollama(data.prompt)
-    return save_song(song, request.app.state.song_db_path, data.prompt)
+SONG_EDIT_INSTRUCTIONS = (
+    "Edit the existing Anybeat Song according to the user's requested changes. "
+    "Preserve musical material the user did not ask to change when possible. "
+    "Return the complete updated Song, not a description of the changes. "
+    "Restrict the Song to 4 to 16 seconds in length, with no more than 10 tracks, "
+    "and at least one track containing note blocks. "
+    "Use instruments drum-kit, program:0 through program:127, or drum:35 through drum:81. "
+    "The note field is always a MIDI pitch name such as C4 or F#3, including for drum hits; "
+    "drum:36 is an instrument identifier, never a note. Starts and durations are seconds; "
+    "Give tracks unique IDs and blocks unique IDs within each track. Starts and durations are seconds; "
+    "every block must fit in the loop. Use null velocity when no velocity is needed."
+)
 
 
 def save_song(song: Song, path: Path, generation_prompt: str | None = None) -> SavedSong:
@@ -303,42 +211,3 @@ def save_song(song: Song, path: Path, generation_prompt: str | None = None) -> S
             (song_id, song.name, song.storage_payload(), now, now, generation_prompt),
         )
     return SavedSong(id=song_id, generationPrompt=generation_prompt, **song.model_dump())
-
-
-@router.post("", status_code=201, response_model_exclude_none=True)
-def create_song(song: Song, request: Request) -> SavedSong:
-    return save_song(song, request.app.state.song_db_path)
-
-
-@router.get("")
-def list_songs(request: Request) -> list[SongSummary]:
-    with connect(request.app.state.song_db_path) as connection:
-        rows = connection.execute(
-            "SELECT id, name, updated_at FROM songs ORDER BY updated_at DESC, rowid DESC"
-        ).fetchall()
-    return [SongSummary(id=row["id"], name=row["name"], updatedAt=row["updated_at"]) for row in rows]
-
-
-@router.get("/{song_id}", response_model_exclude_none=True)
-def load_song(song_id: str, request: Request) -> SavedSong:
-    with connect(request.app.state.song_db_path) as connection:
-        row = connection.execute(
-            "SELECT name, payload, generation_prompt FROM songs WHERE id = ?", (song_id,)
-        ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Song not found")
-    return SavedSong(id=song_id, name=row["name"], generationPrompt=row["generation_prompt"], **json.loads(row["payload"]))
-
-
-@router.put("/{song_id}", response_model_exclude_none=True)
-def update_song(song_id: str, song: Song, request: Request) -> SavedSong:
-    payload = song.storage_payload()
-    with connect(request.app.state.song_db_path) as connection:
-        result = connection.execute(
-            "UPDATE songs SET name = ?, payload = ?, updated_at = ? WHERE id = ?",
-            (song.name, payload, timestamp(), song_id),
-        )
-        if result.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Song not found")
-        row = connection.execute("SELECT generation_prompt FROM songs WHERE id = ?", (song_id,)).fetchone()
-    return SavedSong(id=song_id, generationPrompt=row["generation_prompt"], **song.model_dump())
