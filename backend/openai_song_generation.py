@@ -6,7 +6,7 @@ import httpx
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from songs import SONG_EDIT_INSTRUCTIONS, SONG_INSTRUCTIONS, SONG_SCHEMA, Song
+from songs import SONG_EDIT_INSTRUCTIONS, SONG_INSTRUCTIONS, SONG_SCHEMA, AudioTrack, Song
 
 
 IMAGE_INTERPRETATION_SCHEMA = {
@@ -108,9 +108,10 @@ def generate_song(prompt: str) -> Song:
             if content["type"] == "output_text"
         )
         song = Song.model_validate_json(text)
-        # if not 4 <= song.loopSeconds <= 16 or len(song.tracks) > 4 or not any(track.blocks for track in song.tracks):
-        #     raise ValueError("Generated song exceeds arrangement limits")
-        print(song); 
+        if not 4 <= song.loopSeconds <= 16 or len(song.tracks) > 4 or not any(
+            track.blocks for track in song.tracks if not isinstance(track, AudioTrack)
+        ):
+            raise ValueError("Generated song exceeds arrangement limits")
         return song
     except (httpx.HTTPError, ValueError, ValidationError, KeyError, StopIteration, TypeError, IndexError):
         raise HTTPException(status_code=502, detail="Song generation failed") from None
@@ -138,7 +139,7 @@ def edit_song(prompt: str, existing_song: Song) -> Song:
                     for block in track.blocks
                 ],
             }
-            for track in existing_song.tracks
+            for track in existing_song.tracks if not isinstance(track, AudioTrack)
         ],
     }
     try:
@@ -167,6 +168,22 @@ def edit_song(prompt: str, existing_song: Song) -> Song:
             for content in item["content"]
             if content["type"] == "output_text"
         )
-        return Song.model_validate_json(text)
+        edited = Song.model_validate_json(text)
+        audio_tracks = [track for track in existing_song.tracks if isinstance(track, AudioTrack)]
+        if not audio_tracks:
+            return edited
+        occupied = {track.id for track in audio_tracks}
+        note_tracks = []
+        for track in edited.tracks:
+            if track.id in occupied:
+                original_id = track.id
+                suffix = 1
+                while f"{original_id}-{suffix}" in occupied:
+                    suffix += 1
+                track = track.model_copy(update={"id": f"{original_id}-{suffix}"})
+            occupied.add(track.id)
+            note_tracks.append(track)
+        min_loop = max((clip.start for track in audio_tracks for clip in track.clips), default=0)
+        return Song(name=edited.name, loopSeconds=max(edited.loopSeconds, min_loop + 0.001), tracks=[*note_tracks, *audio_tracks])
     except (httpx.HTTPError, ValueError, ValidationError, KeyError, StopIteration, TypeError, IndexError):
         raise HTTPException(status_code=502, detail="Song editing failed") from None

@@ -6,7 +6,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from math import isclose
 from pathlib import Path
-from typing import Annotated, Iterator, Self
+from typing import Annotated, Iterator, Literal, Self
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -36,7 +36,7 @@ class NoteBlock(SongData):
         raise ValueError("Expected a note name in the MIDI pitch range")
 
 
-class Track(SongData):
+class NoteTrack(SongData):
     id: Annotated[str, Field(min_length=1)]
     name: str
     instrument: str
@@ -55,6 +55,23 @@ class Track(SongData):
         raise ValueError("Expected a supported General MIDI instrument")
 
 
+class AudioClip(SongData):
+    id: Annotated[str, Field(min_length=1)]
+    assetId: Annotated[str, Field(min_length=1)]
+    start: Annotated[float, Field(ge=0)]
+    duration: Annotated[float, Field(gt=0)]
+
+
+class AudioTrack(SongData):
+    kind: Literal["audio"]
+    id: Annotated[str, Field(min_length=1)]
+    name: str
+    clips: list[AudioClip]
+
+
+Track = NoteTrack | AudioTrack
+
+
 class Song(SongData):
     name: str
     loopSeconds: Annotated[float, Field(gt=0)]
@@ -65,6 +82,12 @@ class Song(SongData):
         if len({track.id for track in self.tracks}) != len(self.tracks):
             raise ValueError("Track IDs must be unique within a Song")
         for track in self.tracks:
+            if isinstance(track, AudioTrack):
+                if len({clip.id for clip in track.clips}) != len(track.clips):
+                    raise ValueError("Audio clip IDs must be unique within a track")
+                if any(clip.start >= self.loopSeconds for clip in track.clips):
+                    raise ValueError("Audio clips must start within the Song loop")
+                continue
             if len({block.id for block in track.blocks}) != len(track.blocks):
                 raise ValueError("Note block IDs must be unique within a track")
             for block in track.blocks:
@@ -131,6 +154,16 @@ def initialize_library(path: Path) -> None:
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(songs)")}
         if "generation_prompt" not in columns:
             connection.execute("ALTER TABLE songs ADD COLUMN generation_prompt TEXT")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audio_assets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
 
 
 def timestamp() -> str:
@@ -206,8 +239,17 @@ def save_song(song: Song, path: Path, generation_prompt: str | None = None) -> S
     song_id = str(uuid4())
     now = timestamp()
     with connect(path) as connection:
+        validate_audio_assets(song, connection)
         connection.execute(
             "INSERT INTO songs (id, name, payload, created_at, updated_at, generation_prompt) VALUES (?, ?, ?, ?, ?, ?)",
             (song_id, song.name, song.storage_payload(), now, now, generation_prompt),
         )
     return SavedSong(id=song_id, generationPrompt=generation_prompt, **song.model_dump())
+
+
+def validate_audio_assets(song: Song, connection: sqlite3.Connection) -> None:
+    asset_ids = {clip.assetId for track in song.tracks if isinstance(track, AudioTrack) for clip in track.clips}
+    for asset_id in asset_ids:
+        row = connection.execute("SELECT 1 FROM audio_assets WHERE id = ?", (asset_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=422, detail=f"Audio asset {asset_id} does not exist")

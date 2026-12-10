@@ -1,12 +1,9 @@
 import type { WorkletSynthesizer } from "spessasynth_lib";
 import processorUrl from "spessasynth_lib/dist/spessasynth_processor.min.js?url";
 import { midiNoteNumber } from "./generalMidi";
-import type { Instrument } from "./generalMidi";
-
-type AudioTrack = {
-    instrument: Instrument;
-    notes: readonly { start: number; duration: number; note: string; velocity?: number }[];
-};
+import { audioUrl } from "./audioApi";
+import { isAudioTrack } from "./song";
+import type { SoundTrack, TimelineTrack } from "./SoundTimeline";
 
 type NoteEvent = {
     seconds: number;
@@ -19,6 +16,22 @@ type NoteEvent = {
 let context: AudioContext | undefined;
 let processor: Promise<void> | undefined;
 let soundBank: Promise<ArrayBuffer> | undefined;
+const decodedAudio = new Map<string, Promise<AudioBuffer>>();
+
+function loadAudio(id: string, context: AudioContext) {
+    let buffer = decodedAudio.get(id);
+    if (!buffer) {
+        buffer = fetch(audioUrl(id)).then((response) => {
+            if (!response.ok) throw new Error("Could not load an audio asset.");
+            return response.arrayBuffer();
+        }).then((bytes) => context.decodeAudioData(bytes)).catch((error: unknown) => {
+            decodedAudio.delete(id);
+            throw error;
+        });
+        decodedAudio.set(id, buffer);
+    }
+    return buffer;
+}
 
 function loadSoundBank() {
     // Keep the original bytes for later sessions. The worklet takes ownership of each copy.
@@ -34,11 +47,12 @@ function loadSoundBank() {
     return soundBank;
 }
 
-export function createTimelineAudio(tracks: readonly AudioTrack[], loopSeconds: number, offsetSeconds = 0) {
+export function createTimelineAudio(tracks: readonly TimelineTrack[], loopSeconds: number, offsetSeconds = 0) {
     let synth: WorkletSynthesizer | undefined;
     let mixBus: DynamicsCompressorNode | undefined;
     let timer: number | undefined;
-    let scheduleNotes: (() => void) | undefined;
+    let scheduleAudio: (() => void) | undefined;
+    const sources = new Set<AudioBufferSourceNode>();
     let startedAt = 0;
     let stopped = false;
 
@@ -48,95 +62,114 @@ export function createTimelineAudio(tracks: readonly AudioTrack[], loopSeconds: 
     }
 
     function startScheduling() {
-        if (stopped || !scheduleNotes) return;
-        scheduleNotes();
-        timer = window.setInterval(scheduleNotes, 30);
+        if (stopped || !scheduleAudio) return;
+        scheduleAudio();
+        timer = window.setInterval(scheduleAudio, 30);
     }
 
     return {
         async start() {
-            // Resume immediately from the Play gesture while the engine and samples load.
+            // Resume on the Play gesture, then load the files before starting the shared clock.
             const audio = context ??= new AudioContext();
-            const worklet = audio.audioWorklet;
-            if (!worklet) throw new Error("SoundFont playback needs localhost or HTTPS.");
-
-            processor ??= worklet.addModule(processorUrl).catch((error: unknown) => {
-                processor = undefined;
-                throw error;
-            });
-            const [{ WorkletSynthesizer }, bank] = await Promise.all([
-                import("spessasynth_lib"), loadSoundBank(), processor, audio.resume(),
-            ]);
+            const noteTracks = tracks.filter((track): track is SoundTrack => !isAudioTrack(track));
+            const clipTracks = tracks.filter(isAudioTrack);
+            const assetIds = [...new Set(clipTracks.flatMap((track) => track.clips.map((clip) => clip.assetId)))];
+            const buffers = new Map<string, AudioBuffer>();
+            const loaded = await Promise.all(assetIds.map(async (id) => [id, await loadAudio(id, audio)] as const));
+            for (const [id, buffer] of loaded) buffers.set(id, buffer);
+            await audio.resume();
             if (stopped) return;
 
-            const player = new WorkletSynthesizer(audio);
-            synth = player;
-            await player.isReady;
-            if (stopped) return;
-            await player.soundBankManager.addSoundBank(bank.slice(0), "general-midi");
-            if (stopped) return;
-
-            const audibleTracks = tracks.filter(({ notes }) => notes.length > 0);
+            let player: WorkletSynthesizer | undefined;
             const events: NoteEvent[] = [];
-            let nextMelodicChannel = 0;
-            for (const { instrument, notes } of audibleTracks) {
-                const isDrum = !instrument.startsWith("program:");
-                // Reserve GM channel 10 (zero-based channel 9) for the shared drum kit.
-                if (nextMelodicChannel === 9) nextMelodicChannel++;
-                const channel = isDrum ? 9 : nextMelodicChannel++;
-                if (!isDrum) {
-                    // The worklet processes channel creation and program changes in message order.
-                    if (channel >= player.midiChannels.length) player.addNewChannel();
-                    player.programChange(channel, Number(instrument.slice("program:".length)));
-                }
+            if (noteTracks.some((track) => track.blocks.length > 0)) {
+                const worklet = audio.audioWorklet;
+                if (!worklet) throw new Error("SoundFont playback needs localhost or HTTPS.");
+                processor ??= worklet.addModule(processorUrl).catch((error: unknown) => {
+                    processor = undefined;
+                    throw error;
+                });
+                const [{ WorkletSynthesizer }, bank] = await Promise.all([
+                    import("spessasynth_lib"), loadSoundBank(), processor,
+                ]);
+                if (stopped) return;
+                player = new WorkletSynthesizer(audio);
+                synth = player;
+                await player.isReady;
+                if (stopped) return;
+                await player.soundBankManager.addSoundBank(bank.slice(0), "general-midi");
+                if (stopped) return;
 
-                for (const note of notes) {
-                    const key = instrument.startsWith("drum:")
-                        ? Number(instrument.slice("drum:".length)) : midiNoteNumber(note.note);
-                    events.push({ seconds: note.start, noteStart: note.start, channel, key, velocity: note.velocity ?? 88 });
-                    events.push({ seconds: note.start + note.duration, noteStart: note.start, channel, key, velocity: 0 });
+                let nextMelodicChannel = 0;
+                for (const { instrument, blocks } of noteTracks) {
+                    if (!blocks.length) continue;
+                    const isDrum = !instrument.startsWith("program:");
+                    if (nextMelodicChannel === 9) nextMelodicChannel++;
+                    const channel = isDrum ? 9 : nextMelodicChannel++;
+                    if (!isDrum) {
+                        if (channel >= player.midiChannels.length) player.addNewChannel();
+                        player.programChange(channel, Number(instrument.slice("program:".length)));
+                    }
+                    for (const note of blocks) {
+                        const key = instrument.startsWith("drum:")
+                            ? Number(instrument.slice("drum:".length)) : midiNoteNumber(note.note);
+                        events.push({ seconds: note.start, noteStart: note.start, channel, key, velocity: note.velocity ?? 88 });
+                        events.push({ seconds: note.start + note.duration, noteStart: note.start, channel, key, velocity: 0 });
+                    }
                 }
+                events.sort((a, b) => a.seconds - b.seconds || a.velocity - b.velocity);
             }
-
-            // Release a note before attacking a new one at the same time.
-            events.sort((a, b) => a.seconds - b.seconds || a.velocity - b.velocity);
-            if (events.length === 0) return;
 
             const bus = mixBus = audio.createDynamicsCompressor();
             bus.threshold.value = -8;
             bus.ratio.value = 8;
             bus.connect(audio.destination);
-            player.connect(bus);
-            // Leave headroom as more parts are mixed together.
-            player.setSystemParameter("gain", Math.min(0.8, 1.5 / Math.sqrt(audibleTracks.length)));
-
-            let index = 0;
-            let cycle = 0;
+            if (player) {
+                player.connect(bus);
+                player.setSystemParameter("gain", Math.min(0.8, 1.5 / Math.sqrt(noteTracks.length + clipTracks.length)));
+            }
             startedAt = audio.currentTime + 0.15 - offsetSeconds;
+            let noteIndex = 0;
+            let noteCycle = 0;
+            const clips = clipTracks.flatMap((track) => track.clips.map((clip) => ({
+                clip, buffer: buffers.get(clip.assetId), cycle: 0,
+            })));
 
             function schedule() {
                 const horizon = audio.currentTime + 0.2;
-                // Send a short lookahead window to the audio thread, including across the loop boundary.
-                while (true) {
-                    const event = events[index];
-                    const time = startedAt + cycle * loopSeconds + event.seconds;
-                    if (time > horizon) break;
-
-                    // Skip both events for notes already in progress at an edited resume.
-                    if (cycle !== 0 || event.noteStart >= offsetSeconds) {
-                        if (event.velocity === 0) {
-                            player.noteOff(event.channel, event.key, { time });
-                        } else {
-                            player.noteOn(event.channel, event.key, event.velocity, { time });
+                if (player && events.length) {
+                    while (true) {
+                        const event = events[noteIndex];
+                        const time = startedAt + noteCycle * loopSeconds + event.seconds;
+                        if (time > horizon) break;
+                        if (noteCycle !== 0 || event.noteStart >= offsetSeconds) {
+                            if (event.velocity === 0) player.noteOff(event.channel, event.key, { time });
+                            else player.noteOn(event.channel, event.key, event.velocity, { time });
                         }
+                        if (++noteIndex === events.length) { noteIndex = 0; noteCycle++; }
                     }
-                    if (++index === events.length) {
-                        index = 0;
-                        cycle++;
+                }
+                for (const entry of clips) {
+                    const { clip, buffer } = entry;
+                    if (!buffer) continue;
+                    const playableDuration = Math.min(buffer.duration, loopSeconds - clip.start);
+                    while (true) {
+                        const sourceOffset = entry.cycle === 0 ? Math.max(0, offsetSeconds - clip.start) : 0;
+                        const time = startedAt + entry.cycle * loopSeconds + clip.start + sourceOffset;
+                        if (time > horizon) break;
+                        if (sourceOffset < playableDuration) {
+                            const source = audio.createBufferSource();
+                            source.buffer = buffer;
+                            source.connect(bus);
+                            source.onended = () => { source.disconnect(); sources.delete(source); };
+                            sources.add(source);
+                            source.start(Math.max(time, audio.currentTime), sourceOffset, playableDuration - sourceOffset);
+                        }
+                        entry.cycle++;
                     }
                 }
             }
-            scheduleNotes = schedule;
+            scheduleAudio = schedule;
             startScheduling();
         },
 
@@ -157,7 +190,12 @@ export function createTimelineAudio(tracks: readonly AudioTrack[], loopSeconds: 
         stop() {
             stopped = true;
             stopScheduling();
-            scheduleNotes = undefined;
+            scheduleAudio = undefined;
+            for (const source of sources) {
+                try { source.stop(); } catch { /* Already ended. */ }
+                source.disconnect();
+            }
+            sources.clear();
             synth?.destroy();
             synth = undefined;
             mixBus?.disconnect();

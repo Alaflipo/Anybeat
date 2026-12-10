@@ -4,7 +4,10 @@ import {
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import SoundTimeline from "./SoundTimeline";
-import type { SoundBlock, SoundTrack } from "./SoundTimeline";
+import { isAudioTrack } from "./song";
+import type { AudioTrack, SoundBlock, SoundTrack, TimelineTrack } from "./SoundTimeline";
+import { audioDuration, audioUrl, listAudioAssets, uploadAudio } from "./audioApi";
+import type { AudioAsset } from "./audioApi";
 import type { Song } from "./song";
 import { importMidi } from "./importMidi";
 import { editSong, generateSong, generateSongFromImage, listSongs, loadSong, saveSong } from "./songApi";
@@ -15,7 +18,7 @@ type Editor = { song: Song; saved?: { id: string; tracks: Song["tracks"] } };
 type OpenEditor = () => Promise<Editor> | Editor;
 type ProtectedAction = { run: (save: boolean) => Promise<void> };
 
-function createPianoTrack(tracks: readonly SoundTrack[]): SoundTrack {
+function createPianoTrack(tracks: readonly TimelineTrack[]): SoundTrack {
     const names = new Set(tracks.map(({ name }) => name));
     const ids = new Set(tracks.map(({ id }) => id));
     let nameNumber = 1;
@@ -47,6 +50,9 @@ export default function App() {
     const [generationProvider, setGenerationProvider] = useState<GenerationProvider>("ollama");
     const [generationStatus, setGenerationStatus] = useState<OperationStatus | null>(null);
     const [imageFile, setImageFile] = useState<File | null>(null);
+    const [audioAssets, setAudioAssets] = useState<AudioAsset[]>([]);
+    const [selectedAudioId, setSelectedAudioId] = useState("");
+    const [audioStatus, setAudioStatus] = useState<OperationStatus | null>(null);
     const [imageInterpretation, setImageInterpretation] = useState<Omit<ImageSongResult, "song"> | null>(null);
     const [editPrompt, setEditPrompt] = useState("");
     const [editStatus, setEditStatus] = useState<OperationStatus | null>(null);
@@ -57,6 +63,7 @@ export default function App() {
     const [replacement, setReplacement] = useState<ProtectedAction | null>(null);
     const fileInput = useRef<HTMLInputElement>(null);
     const imageInput = useRef<HTMLInputElement>(null);
+    const audioInput = useRef<HTMLInputElement>(null);
     const nextUntitled = useRef(1);
     const song = editor?.song;
     const savedId = editor?.saved?.id;
@@ -96,6 +103,14 @@ export default function App() {
         void initialize();
         return () => { cancelled = true; };
     }, [libraryRequest]);
+
+    useEffect(() => {
+        void listAudioAssets().then((loaded) => setAudioAssets((current) => [
+            ...current, ...loaded.filter((asset) => !current.some(({ id }) => id === asset.id)),
+        ])).catch(() => {
+            setAudioStatus({ kind: "error", message: "Could not load the audio library." });
+        });
+    }, []);
 
     async function replaceEditor(open: OpenEditor) {
         setOpenStatus({ kind: "pending", message: "Opening song…" });
@@ -273,7 +288,7 @@ export default function App() {
         return () => window.clearTimeout(timer);
     }, [generatedToOpen, busy, isUnsaved, editor]);
 
-    function editTracks(edit: (tracks: readonly SoundTrack[]) => readonly SoundTrack[]) {
+    function editTracks(edit: (tracks: readonly TimelineTrack[]) => readonly TimelineTrack[]) {
         setEditor((current) => current && {
             ...current,
             song: { ...current.song, tracks: edit(current.song.tracks) },
@@ -285,7 +300,8 @@ export default function App() {
     }
 
     function editTrack(trackId: string, edit: (track: SoundTrack) => SoundTrack) {
-        editTracks((tracks) => tracks.map((track) => track.id === trackId ? edit(track) : track));
+        editTracks((tracks) => tracks.map((track) =>
+            track.id === trackId && !isAudioTrack(track) ? edit(track) : track));
     }
 
     function editTrackBlocks(trackId: string, edit: (blocks: readonly SoundBlock[]) => readonly SoundBlock[]) {
@@ -321,6 +337,64 @@ export default function App() {
     function changeBlockTiming(trackId: string, blockId: string, start: number, duration: number) {
         editTrackBlocks(trackId, (blocks) => blocks.map((block) =>
             block.id === blockId ? { ...block, start, duration } : block));
+    }
+
+    function addAudioClip(asset: AudioAsset, duration: number) {
+        setEditor((current) => {
+            if (!current) return current;
+            const tracks = current.song.tracks;
+            const existing = tracks.find((track): track is AudioTrack => isAudioTrack(track));
+            const clip = { id: crypto.randomUUID(), assetId: asset.id, start: 0, duration };
+            const nextTracks = existing
+                ? tracks.map((track) => track.id === existing.id ? { ...existing, clips: [...existing.clips, clip] } : track)
+                : [...tracks, { kind: "audio" as const, id: crypto.randomUUID(), name: "Audio", clips: [clip] }];
+            return { ...current, song: { ...current.song, tracks: nextTracks } };
+        });
+    }
+
+    async function addFromLibrary(asset: AudioAsset) {
+        setAudioStatus({ kind: "pending", message: `Adding “${asset.name}”…` });
+        try {
+            const duration = await audioDuration(audioUrl(asset.id));
+            addAudioClip(asset, duration);
+            setAudioStatus(null);
+        } catch (cause) {
+            setAudioStatus({ kind: "error", message: cause instanceof Error ? cause.message : "Could not add audio." });
+        }
+    }
+
+    async function handleAudioUpload(file: File) {
+        setAudioStatus({ kind: "pending", message: `Uploading “${file.name}”…` });
+        try {
+            const objectUrl = URL.createObjectURL(file);
+            let duration: number;
+            try {
+                duration = await audioDuration(objectUrl);
+            } finally {
+                URL.revokeObjectURL(objectUrl);
+            }
+            const asset = await uploadAudio(file);
+            setAudioAssets((current) => [asset, ...current]);
+            setSelectedAudioId(asset.id);
+            addAudioClip(asset, duration);
+            setAudioStatus({ kind: "success", message: `Uploaded “${asset.name}”.` });
+        } catch (cause) {
+            setAudioStatus({ kind: "error", message: cause instanceof Error ? cause.message : "Could not upload audio." });
+        }
+    }
+
+    function moveClip(trackId: string, clipId: string, start: number) {
+        editTracks((tracks) => tracks.map((track) =>
+            track.id === trackId && isAudioTrack(track)
+                ? { ...track, clips: track.clips.map((clip) => clip.id === clipId ? { ...clip, start } : clip) }
+                : track));
+    }
+
+    function removeClip(trackId: string, clipId: string) {
+        editTracks((tracks) => tracks.map((track) =>
+            track.id === trackId && isAudioTrack(track)
+                ? { ...track, clips: track.clips.filter((clip) => clip.id !== clipId) }
+                : track));
     }
 
     return (
@@ -372,6 +446,45 @@ export default function App() {
                         }}
                     />
                 </Stack>
+                <Stack direction="row" useFlexGap spacing={2} sx={{ alignItems: "center", flexWrap: "wrap", mb: 2 }}>
+                    <Button disabled={audioStatus?.kind === "pending"} onClick={() => audioInput.current?.click()}>
+                        Upload audio
+                    </Button>
+                    <input
+                        ref={audioInput}
+                        type="file"
+                        accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg"
+                        hidden
+                        onChange={(event) => {
+                            const file = event.target.files?.[0];
+                            event.target.value = "";
+                            if (file) void handleAudioUpload(file);
+                        }}
+                    />
+                    <TextField
+                        select
+                        size="small"
+                        label="Audio library"
+                        value={selectedAudioId}
+                        onChange={(event) => setSelectedAudioId(event.target.value)}
+                        sx={{ width: "min(100%, 240px)" }}
+                    >
+                        {audioAssets.map((asset) => <MenuItem key={asset.id} value={asset.id}>{asset.name}</MenuItem>)}
+                    </TextField>
+                    <Button
+                        disabled={!song || !selectedAudioId || audioStatus?.kind === "pending"}
+                        onClick={() => {
+                            const asset = audioAssets.find(({ id }) => id === selectedAudioId);
+                            if (asset) void addFromLibrary(asset);
+                        }}
+                    >Add clip</Button>
+                    {selectedAudioId && <audio key={selectedAudioId} controls preload="metadata"
+                        src={audioUrl(selectedAudioId)} aria-label="Audio preview" />}
+                    <Typography variant="caption" color="text.secondary">MP3, WAV or Ogg · up to 25 MB</Typography>
+                </Stack>
+                {audioStatus && <Alert severity={audioStatus.kind === "pending" ? "info" : audioStatus.kind} sx={{ mb: 2 }}>
+                    {audioStatus.message}
+                </Alert>}
                 <Stack direction="row" useFlexGap spacing={2} sx={{ alignItems: "flex-start", flexWrap: "wrap", mb: 2 }}>
                     <TextField
                         multiline
@@ -496,11 +609,14 @@ export default function App() {
                             key={editorVersion}
                             tracks={song.tracks}
                             loopSeconds={song.loopSeconds}
+                            audioAssets={audioAssets}
                             onTrackAdd={addTrack}
                             onInstrumentChange={changeInstrument}
                             onBlockAdd={addBlock}
                             onBlockNoteChange={changeBlockNote}
                             onBlockTimingChange={changeBlockTiming}
+                            onClipMove={moveClip}
+                            onClipRemove={removeClip}
                         />
                     </Box>
                 )}
