@@ -3,11 +3,13 @@ import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import PauseIcon from "@mui/icons-material/Pause";
 import ReplayIcon from "@mui/icons-material/Replay";
 import { Alert, Autocomplete, Box, Button, IconButton, Stack, TextField, Typography } from "@mui/material";
+import DeleteOutlineIcon from "@mui/icons-material/DeleteOutlined";
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 import NoteDialog from "./NoteDialog";
 import DraggableSoundBlock from "./DraggableSoundBlock";
 import { createTimelineAudio } from "./timelineAudio";
+import { isAudioTrack } from "./song";
 import { instruments, midiNoteName, midiNoteNumber } from "./generalMidi";
 import type { Instrument } from "./generalMidi";
 
@@ -32,14 +34,33 @@ export type SoundTrack = {
     blocks: readonly SoundBlock[];
 };
 
+export type AudioClip = {
+    id: string;
+    assetId: string;
+    start: number;
+    duration: number;
+};
+
+export type AudioTrack = {
+    kind: "audio";
+    id: string;
+    name: string;
+    clips: readonly AudioClip[];
+};
+
+export type TimelineTrack = SoundTrack | AudioTrack;
+
 type SoundTimelineProps = {
-    tracks: readonly SoundTrack[];
+    tracks: readonly TimelineTrack[];
     loopSeconds: number;
+    audioAssets: readonly { id: string; name: string }[];
     onTrackAdd: () => void;
     onInstrumentChange: (trackId: string, instrument: Instrument) => void;
     onBlockAdd: (trackId: string, note: string) => void;
     onBlockNoteChange: (trackId: string, blockId: string, note: string) => void;
     onBlockTimingChange: (trackId: string, blockId: string, start: number, duration: number) => void;
+    onClipMove: (trackId: string, clipId: string, start: number) => void;
+    onClipRemove: (trackId: string, clipId: string) => void;
 };
 
 type PlaybackStatus = "starting" | "playing" | "pausing" | "paused";
@@ -47,7 +68,7 @@ type PlaybackStatus = "starting" | "playing" | "pausing" | "paused";
 type PlaybackSession = {
     trackId: string | null;
     status: PlaybackStatus;
-    tracks: readonly SoundTrack[];
+    tracks: readonly TimelineTrack[];
     audio: ReturnType<typeof createTimelineAudio>;
     frame: number;
     pausedAt: number;
@@ -55,7 +76,7 @@ type PlaybackSession = {
 };
 
 // Prepare the same note timings for the track display and the audio scheduler.
-function layoutBlocks(blocks: readonly SoundBlock[], loopSeconds: number) {
+function layoutBlocks<T extends { start: number; duration: number }>(blocks: readonly T[], loopSeconds: number) {
     // Each entry is the time when a lane becomes available again.
     const laneEnds: number[] = [];
     const notes = blocks
@@ -80,8 +101,77 @@ function layoutBlocks(blocks: readonly SoundBlock[], loopSeconds: number) {
     return { notes, laneCount: Math.max(1, laneEnds.length) };
 }
 
+function AudioClipBlock({ label, start, duration, lane, loopSeconds, disabled, onMove, onRemove }: {
+    label: string;
+    start: number;
+    duration: number;
+    lane: number;
+    loopSeconds: number;
+    disabled: boolean;
+    onMove: (start: number) => void;
+    onRemove: () => void;
+}) {
+    const [preview, setPreview] = useState<number | null>(null);
+    const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
+    const visibleStart = preview ?? start;
+    const clamp = (value: number) => Math.min(loopSeconds - 0.001, Math.max(0, value));
+
+    return <Box
+        role="button"
+        tabIndex={disabled ? -1 : 0}
+        aria-label={`${label} clip at ${Number(start.toFixed(2))} seconds`}
+        onKeyDown={(event) => {
+            if (disabled) return;
+            if (event.key === "Delete" || event.key === "Backspace") onRemove();
+            if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                event.preventDefault();
+                onMove(clamp(start + (event.key === "ArrowRight" ? 0.125 : -0.125)));
+            }
+        }}
+        onPointerDown={(event) => {
+            if (disabled || event.button !== 0 || drag.current) return;
+            const width = event.currentTarget.parentElement?.clientWidth ?? 0;
+            if (!width) return;
+            drag.current = { pointerId: event.pointerId, x: event.clientX, width };
+            event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+            const gesture = drag.current;
+            if (gesture?.pointerId === event.pointerId) {
+                setPreview(clamp(start + (event.clientX - gesture.x) / gesture.width * loopSeconds));
+            }
+        }}
+        onPointerUp={(event) => {
+            if (drag.current?.pointerId !== event.pointerId) return;
+            const gesture = drag.current;
+            drag.current = null;
+            const next = clamp(start + (event.clientX - gesture.x) / gesture.width * loopSeconds);
+            setPreview(null);
+            if (next !== start) onMove(next);
+        }}
+        onPointerCancel={() => { drag.current = null; setPreview(null); }}
+        sx={{
+            position: "absolute", top: lane * 50 + 4, height: 42,
+            left: `${visibleStart / loopSeconds * 100}%`,
+            width: `${Math.min(duration, loopSeconds - visibleStart) / loopSeconds * 100}%`,
+            minWidth: 42, maxWidth: "100%", boxSizing: "border-box",
+            borderRadius: 1, bgcolor: "secondary.light", color: "secondary.contrastText",
+            display: "flex", alignItems: "center", justifyContent: "space-between",
+            pl: 1, overflow: "hidden", cursor: disabled ? "default" : "grab",
+            touchAction: "none", userSelect: "none",
+        }}
+    >
+        <Typography variant="caption" noWrap>{label}</Typography>
+        <IconButton size="small" title={`Remove ${label} clip`} disabled={disabled}
+            onPointerDown={(event) => event.stopPropagation()} onClick={onRemove}>
+            <DeleteOutlineIcon fontSize="small" />
+        </IconButton>
+    </Box>;
+}
+
 export default function SoundTimeline({
-    tracks, loopSeconds, onTrackAdd, onInstrumentChange, onBlockAdd, onBlockNoteChange, onBlockTimingChange,
+    tracks, loopSeconds, audioAssets, onTrackAdd, onInstrumentChange, onBlockAdd, onBlockNoteChange,
+    onBlockTimingChange, onClipMove, onClipRemove,
 }: SoundTimelineProps) {
     // The timeline element holds one CSS position inherited by all the playheads.
     const timeline = useRef<HTMLDivElement>(null);
@@ -90,7 +180,8 @@ export default function SoundTimeline({
     const [seekPosition, setSeekPosition] = useState<number | null>(null);
     const seekDrag = useRef<{ pointerId: number; ruler: HTMLDivElement } | null>(null);
     const [noteTarget, setNoteTarget] = useState<{ trackId: string; blockId?: string } | null>(null);
-    const noteTrack = tracks.find(({ id }) => id === noteTarget?.trackId);
+    const noteTrack = tracks.find((track): track is SoundTrack =>
+        track.id === noteTarget?.trackId && !isAudioTrack(track));
     const isEditingDrumKit = noteTrack?.instrument === "drum-kit";
     const editedBlock = noteTrack?.blocks.find(({ id }) => id === noteTarget?.blockId);
     const [error, setError] = useState("");
@@ -102,7 +193,7 @@ export default function SoundTimeline({
     const visibleSeek = canSeek ? seekPosition : null;
     const rulerPosition = visibleSeek ?? active?.pausedAt ?? 0;
     // Lay out each track's blocks before playback.
-    const arrangedTracks = tracks.map((track) => ({
+    const arrangedTracks = tracks.filter((track): track is SoundTrack => !isAudioTrack(track)).map((track) => ({
         ...track,
         ...layoutBlocks(track.blocks, validLoop ? loopSeconds : 0),
     }));
@@ -113,7 +204,8 @@ export default function SoundTimeline({
     const ticks = validLoop
         ? Array.from({ length: Math.floor(loopSeconds / tickStep) + 1 }, (_, index) => index * tickStep)
         : [];
-    const canPlay = validLoop && arrangedTracks.some(({ notes }) => notes.length > 0);
+    const canPlay = validLoop && tracks.some((track) =>
+        isAudioTrack(track) ? track.clips.length > 0 : track.blocks.length > 0);
 
     // App remounts the timeline when the selected song changes.
     useEffect(() => () => {
@@ -228,8 +320,9 @@ export default function SoundTimeline({
         const element = timeline.current;
         if (!element || !validLoop) return;
 
-        const playableTracks = arrangedTracks.filter(({ id, notes }) =>
-            notes.length > 0 && (trackId === null || id === trackId));
+        const playableTracks = tracks.filter((track) =>
+            (isAudioTrack(track) ? track.clips.length > 0 : track.blocks.length > 0) &&
+            (trackId === null || track.id === trackId));
         const previous = playback.current;
         if (previous && previous.trackId === trackId) {
             if (previous.status === "starting" || previous.status === "pausing") return;
@@ -250,9 +343,14 @@ export default function SoundTimeline({
             }
 
             const sameTracks = previous.tracks.length === playableTracks.length &&
-                previous.tracks.every(({ id, blocks, instrument }, index) => {
+                previous.tracks.every((previousTrack, index) => {
                     const track = playableTracks[index];
-                    return id === track.id && blocks === track.blocks && instrument === track.instrument;
+                    if (isAudioTrack(previousTrack) || isAudioTrack(track)) {
+                        return isAudioTrack(previousTrack) && isAudioTrack(track) &&
+                            previousTrack.id === track.id && previousTrack.clips === track.clips;
+                    }
+                    return previousTrack.id === track.id && previousTrack.blocks === track.blocks &&
+                        previousTrack.instrument === track.instrument;
                 });
             if (sameTracks && seekPosition === null) {
                 clearSeekDrag();
@@ -485,6 +583,38 @@ export default function SoundTimeline({
                             </Box>
                         </Stack>
                     );
+                })}
+                {tracks.filter(isAudioTrack).map((track) => {
+                    const { notes: clips, laneCount } = layoutBlocks(track.clips, loopSeconds);
+                    const soloStatus = active?.trackId === track.id ? active.status : "stopped";
+                    const soloPlaying = soloStatus === "playing" || soloStatus === "pausing";
+                    const followsPlayhead = active !== null && (active.trackId === null || active.trackId === track.id);
+                    return <Stack component="section" key={track.id} spacing={1}>
+                        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                            <IconButton size="small" title={soloPlaying ? `Pause ${track.name}` : `Play ${track.name}`}
+                                disabled={!clips.length || soloStatus === "starting" || soloStatus === "pausing"}
+                                onClick={() => void togglePlayback(track.id)}>
+                                {soloPlaying ? <PauseIcon /> : <PlayArrowIcon />}
+                            </IconButton>
+                            {soloStatus !== "stopped" && <IconButton size="small" title={`Reset ${track.name}`} onClick={reset}>
+                                <ReplayIcon />
+                            </IconButton>}
+                            <Typography component="h3" variant="subtitle1">{track.name}</Typography>
+                        </Stack>
+                        <Box sx={{ position: "relative", height: laneCount * 50, bgcolor: "action.hover",
+                            border: 1, borderColor: "divider", borderRadius: 1 }}>
+                            {clips.map((clip) => <AudioClipBlock key={clip.id}
+                                label={audioAssets.find((asset) => asset.id === clip.assetId)?.name ?? "Missing audio"}
+                                start={clip.start} duration={clip.duration} lane={clip.lane} loopSeconds={loopSeconds}
+                                disabled={editingLocked}
+                                onMove={(start) => { if (canEdit()) onClipMove(track.id, clip.id, start); }}
+                                onRemove={() => { if (canEdit()) onClipRemove(track.id, clip.id); }}
+                            />)}
+                            <Box sx={{ position: "absolute", insetBlock: -5,
+                                left: followsPlayhead || visibleSeek !== null ? playheadPosition : "var(--seek-preview, 0%)",
+                                width: 2, bgcolor: "error.main", pointerEvents: "none" }} />
+                        </Box>
+                    </Stack>;
                 })}
             </Stack>
             <Button

@@ -14,10 +14,28 @@ The original text instruction used to generate a Song. It remains the Song's pro
 
 **Track**
 
-A row in an song that holds note blocks and has one assigned instrument.
+A row in a Song that holds either note blocks or audio clips.
+
+**Note track**
+
+A Track that holds note blocks and has one assigned instrument.
+
+**Audio track**
+
+A Track that holds audio clips.
 
 **Note block**  
 The timeline representation of a single pitched note or drum hit with a start time and duration.
+
+**Audio asset**
+
+A reusable uploaded audio recording that can be used in multiple Songs.
+_Avoid_: Sound file, uploaded sound
+
+**Audio clip**
+
+The placement of an Audio asset on a Song's timeline.
+_Avoid_: MP3 block
 
 **Playhead**
 

@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from audio_routes import router as audio_router
 from song_routes import router as songs_router
 from songs import database_path, initialize_library
 
@@ -20,6 +21,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+app.include_router(audio_router)
 app.include_router(songs_router)
 
 app.add_middleware(

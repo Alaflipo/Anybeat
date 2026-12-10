@@ -57,10 +57,10 @@
   <line x1="765" y1="882" x2="395" y2="882" class="res"/><text x="580" y="874" class="label">Saved Song JSON</text>
   <rect x="113" y="895" width="865" height="31" rx="12" class="outcome"/><text x="132" y="917" class="outcome-text">Result: the selected Song opens in the editor.</text>
 
-  <rect x="55" y="960" width="1690" height="500" rx="24" class="panel"/>
+  <rect x="55" y="960" width="1690" height="525" rx="24" class="panel"/>
   <circle cx="94" cy="1003" r="21" fill="#ede9fe"/><text x="94" y="1010" text-anchor="middle" class="legend" fill="#6d28d9">3</text>
   <text x="130" y="1010" class="section">Generate and save a new Song</text>
-  <text x="130" y="1037" class="section-sub">The selected provider creates Song JSON; the backend validates and stores it</text>
+  <text x="130" y="1037" class="section-sub">POST /api/songs/generate (OpenAI) or /api/songs/generate/ollama (Ollama), with a generation prompt</text>
   <rect x="85" y="1054" width="235" height="57" rx="13" class="lane"/><text x="202" y="1080" text-anchor="middle" class="lane-title">Frontend</text><text x="202" y="1101" text-anchor="middle" class="lane-sub">React + TypeScript</text>
   <rect x="555" y="1054" width="235" height="57" rx="13" class="lane"/><text x="672" y="1080" text-anchor="middle" class="lane-title">Backend</text><text x="672" y="1101" text-anchor="middle" class="lane-sub">Python + FastAPI</text>
   <rect x="1025" y="1054" width="235" height="57" rx="13" class="lane"/><text x="1142" y="1080" text-anchor="middle" class="lane-title">AI provider</text><text x="1142" y="1101" text-anchor="middle" class="lane-sub">OpenAI or Ollama</text>
@@ -72,5 +72,5 @@
   <line x1="790" y1="1327" x2="1485" y2="1327" class="req"/><text x="1137" y="1319" class="label">INSERT Song + original prompt</text>
   <line x1="1495" y1="1377" x2="800" y2="1377" class="res"/><text x="1147" y="1369" class="label">Write committed</text>
   <line x1="555" y1="1427" x2="330" y2="1427" class="res"/><text x="442" y="1419" class="label" style="font-size:15px">201 Saved Song</text>
-  <rect x="85" y="1444" width="1060" height="31" rx="12" class="outcome"/><text x="104" y="1466" class="outcome-text">Result: the generated Song opens in the editor and is available in the library.</text>
+  <rect x="85" y="1444" width="1160" height="31" rx="12" class="outcome"/><text x="104" y="1466" class="outcome-text">Result: the Song opens in the editor and appears in the library with its original generation prompt.</text>
 </svg>

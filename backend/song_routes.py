@@ -13,6 +13,7 @@ from songs import (
     connect,
     save_song,
     timestamp,
+    validate_audio_assets,
 )
 
 router = APIRouter(prefix="/api/songs", tags=["songs"])
@@ -105,6 +106,7 @@ def load_song(song_id: str, request: Request) -> SavedSong:
 def update_song(song_id: str, song: Song, request: Request) -> SavedSong:
     payload = song.storage_payload()
     with connect(request.app.state.song_db_path) as connection:
+        validate_audio_assets(song, connection)
         result = connection.execute(
             "UPDATE songs SET name = ?, payload = ?, updated_at = ? WHERE id = ?",
             (song.name, payload, timestamp(), song_id),

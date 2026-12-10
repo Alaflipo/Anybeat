@@ -22,6 +22,7 @@ flowchart LR
         api[FastAPI backend\nlocalhost:8000]
         validation[Pydantic Song validation]
         db[(SQLite song library\n/data/songs.sqlite3)]
+        files[(Audio assets\n/data/audio)]
         volume[(song-data volume)]
 
         vite -->|serves React app| app
@@ -29,7 +30,9 @@ flowchart LR
         vite -->|proxy to backend:8000| api
         api --> validation
         api <--> db
+        api <--> files
         db --- volume
+        files --- volume
     end
 
     subgraph providers[Generation providers]
@@ -52,6 +55,8 @@ flowchart LR
 - **Edit the open Song:** The app saves any unsaved local changes first, then posts the prompt and saved Song ID to `/api/songs/{id}/edit`. The backend loads that Song, sends it with the prompt to OpenAI, validates the complete edited Song, and updates the same database record.
 - **Import MIDI:** The browser parses the uploaded Standard MIDI file and opens the resulting Song in the editor. Saving it then uses the normal Song API.
 - **Play:** Playback runs entirely in the browser. The timeline schedules note events through SpessaSynth's AudioWorklet and loads the General MIDI SoundFont.
+- **Upload audio:** The backend validates MP3, WAV, and Ogg uploads up to 25 MB, saves each reusable Audio asset in the persistent volume, and lists and serves assets through `/api/audio`. Songs store clip references to asset IDs in SQLite.
+- **Play audio clips:** The browser decodes audio assets and schedules clips on the same AudioContext clock as note tracks. Clips stop at the Song loop boundary and start again on the next loop. AI edits preserve Audio tracks.
 
 ## Source map
 
@@ -59,6 +64,7 @@ flowchart LR
 - [Frontend API client](../frontend/src/songApi.ts)
 - [MIDI import](../frontend/src/importMidi.ts)
 - [Audio playback](../frontend/src/timelineAudio.ts)
+- [Audio asset routes](../backend/audio_routes.py)
 - [FastAPI app and startup](../backend/main.py)
 - [Song routes, validation, and persistence](../backend/songs.py)
 - [Container and volume wiring](../compose.yaml)
