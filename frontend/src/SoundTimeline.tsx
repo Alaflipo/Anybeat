@@ -2,7 +2,7 @@ import AddIcon from "@mui/icons-material/Add";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import PauseIcon from "@mui/icons-material/Pause";
 import ReplayIcon from "@mui/icons-material/Replay";
-import { Alert, Autocomplete, Box, Button, IconButton, Stack, TextField, Typography } from "@mui/material";
+import { Alert, Autocomplete, Box, Button, FormControlLabel, IconButton, Stack, Switch, TextField, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 import NoteDialog from "./NoteDialog";
@@ -10,16 +10,17 @@ import DraggableSoundBlock from "./DraggableSoundBlock";
 import { createTimelineAudio } from "./timelineAudio";
 import { instruments, midiNoteName, midiNoteNumber } from "./generalMidi";
 import type { Instrument } from "./generalMidi";
+import { BEATS_PER_BAR, BEAT_STEP, MAX_BPM, MIN_BPM, secondsToBeats } from "./song";
 
 const instrumentOptions = [...instruments.keys()];
 const playheadPosition = "var(--seek-preview, var(--seek-position, var(--playhead-position, 0%)))";
 
-// One note block. Start and duration are measured in seconds relative to the shared loop.
+// One note block. Its start and duration are measured in beats relative to the loop.
 // The note is written as a pitch such as C4.
 export type SoundBlock = {
     id: string;
-    start: number;
-    duration: number;
+    startBeat: number;
+    durationBeats: number;
     note: string;
     velocity?: number;
 };
@@ -34,12 +35,16 @@ export type SoundTrack = {
 
 type SoundTimelineProps = {
     tracks: readonly SoundTrack[];
-    loopSeconds: number;
+    loopBeats: number;
+    bpm: number;
+    onBpmChange: (bpm: number) => void;
+    metronomeEnabled: boolean;
+    onMetronomeChange: (enabled: boolean) => void;
     onTrackAdd: () => void;
     onInstrumentChange: (trackId: string, instrument: Instrument) => void;
     onBlockAdd: (trackId: string, note: string) => void;
     onBlockNoteChange: (trackId: string, blockId: string, note: string) => void;
-    onBlockTimingChange: (trackId: string, blockId: string, start: number, duration: number) => void;
+    onBlockTimingChange: (trackId: string, blockId: string, startBeat: number, durationBeats: number) => void;
 };
 
 type PlaybackStatus = "starting" | "playing" | "pausing" | "paused";
@@ -48,6 +53,7 @@ type PlaybackSession = {
     trackId: string | null;
     status: PlaybackStatus;
     tracks: readonly SoundTrack[];
+    bpm: number;
     audio: ReturnType<typeof createTimelineAudio>;
     frame: number;
     pausedAt: number;
@@ -55,25 +61,25 @@ type PlaybackSession = {
 };
 
 // Prepare the same note timings for the track display and the audio scheduler.
-function layoutBlocks(blocks: readonly SoundBlock[], loopSeconds: number) {
+function layoutBlocks(blocks: readonly SoundBlock[], loopBeats: number) {
     // Each entry is the time when a lane becomes available again.
     const laneEnds: number[] = [];
     const notes = blocks
         // Ignore blocks that cannot start or sound within the loop.
-        .filter(({ start, duration }) =>
-            Number.isFinite(start) && start >= 0 && start < loopSeconds &&
-            Number.isFinite(duration) && duration > 0
+        .filter(({ startBeat, durationBeats }) =>
+            Number.isFinite(startBeat) && startBeat >= 0 && startBeat < loopBeats &&
+            Number.isFinite(durationBeats) && durationBeats > 0
         )
         // Place blocks in chronological order so each can reuse the first available lane.
-        .sort((a, b) => a.start - b.start)
+        .sort((a, b) => a.startBeat - b.startBeat)
         .map((block) => {
             // Clip the block at the loop boundary so its held note fits within the loop.
-            const duration = Math.min(block.duration, loopSeconds - block.start);
+            const durationBeats = Math.min(block.durationBeats, loopBeats - block.startBeat);
             // Find a lane whose previous block has already ended. If none is free, add a lane.
-            const freeLane = laneEnds.findIndex((end) => end <= block.start);
+            const freeLane = laneEnds.findIndex((end) => end <= block.startBeat);
             const lane = freeLane === -1 ? laneEnds.length : freeLane;
-            laneEnds[lane] = block.start + duration;
-            return { ...block, duration, lane };
+            laneEnds[lane] = block.startBeat + durationBeats;
+            return { ...block, durationBeats, lane };
         });
 
     // Keep one visible lane even when a track has no notes.
@@ -81,7 +87,8 @@ function layoutBlocks(blocks: readonly SoundBlock[], loopSeconds: number) {
 }
 
 export default function SoundTimeline({
-    tracks, loopSeconds, onTrackAdd, onInstrumentChange, onBlockAdd, onBlockNoteChange, onBlockTimingChange,
+    tracks, loopBeats, bpm, onBpmChange, metronomeEnabled, onMetronomeChange,
+    onTrackAdd, onInstrumentChange, onBlockAdd, onBlockNoteChange, onBlockTimingChange,
 }: SoundTimelineProps) {
     // The timeline element holds one CSS position inherited by all the playheads.
     const timeline = useRef<HTMLDivElement>(null);
@@ -94,26 +101,29 @@ export default function SoundTimeline({
     const isEditingDrumKit = noteTrack?.instrument === "drum-kit";
     const editedBlock = noteTrack?.blocks.find(({ id }) => id === noteTarget?.blockId);
     const [error, setError] = useState("");
+    const [tempoDraft, setTempoDraft] = useState<string | null>(null);
     const mixStatus = active?.trackId === null ? active.status : "stopped";
     const editingLocked = active !== null && active.status !== "paused";
 
-    const validLoop = Number.isFinite(loopSeconds) && loopSeconds > 0;
+    const validLoop = Number.isFinite(loopBeats) && loopBeats > 0;
     const canSeek = validLoop && !editingLocked;
     const visibleSeek = canSeek ? seekPosition : null;
     const rulerPosition = visibleSeek ?? active?.pausedAt ?? 0;
     // Lay out each track's blocks before playback.
     const arrangedTracks = tracks.map((track) => ({
         ...track,
-        ...layoutBlocks(track.blocks, validLoop ? loopSeconds : 0),
+        ...layoutBlocks(track.blocks, validLoop ? loopBeats : 0),
     }));
-    // One second is this percentage of the track width. The ruler and grid share that scale.
-    const secondWidth = validLoop && loopSeconds >= 1 ? 100 / loopSeconds : 0;
-    // Space the grid farther apart for longer imported songs so the labels stay readable.
-    const tickStep = validLoop ? Math.max(1, Math.ceil(loopSeconds / 16)) : 1;
+    const beatWidth = validLoop ? 100 / loopBeats : 0;
+    // On longer songs, label bars instead of individual beats.
+    const tickStep = loopBeats <= 16 ? 1 : BEATS_PER_BAR * Math.ceil(loopBeats / (16 * BEATS_PER_BAR));
+    const gridStep = loopBeats <= 32 ? 1 : tickStep;
     const ticks = validLoop
-        ? Array.from({ length: Math.floor(loopSeconds / tickStep) + 1 }, (_, index) => index * tickStep)
+        ? Array.from({ length: Math.floor(loopBeats / tickStep) + 1 }, (_, index) => index * tickStep)
         : [];
-    const canPlay = validLoop && arrangedTracks.some(({ notes }) => notes.length > 0);
+    const canPlay = validLoop && (
+        metronomeEnabled || mixStatus === "playing" || arrangedTracks.some(({ notes }) => notes.length > 0)
+    );
 
     // App remounts the timeline when the selected song changes.
     useEffect(() => () => {
@@ -145,7 +155,7 @@ export default function SoundTimeline({
     }
 
     function drawPlayhead(element: HTMLDivElement, position: number) {
-        element.style.setProperty("--playhead-position", `${position / loopSeconds * 100}%`);
+        element.style.setProperty("--playhead-position", `${position / loopBeats * 100}%`);
     }
 
     function clearSeekDrag() {
@@ -166,12 +176,14 @@ export default function SoundTimeline({
     }
 
     function formatRulerValue(position: number) {
-        return `${Number(position.toFixed(3))} seconds`;
+        const bar = Math.floor(position / BEATS_PER_BAR) + 1;
+        const beat = 1 + position % BEATS_PER_BAR;
+        return `Bar ${bar}, beat ${Number(beat.toFixed(3))}`;
     }
 
     function previewSeek(event: PointerEvent<HTMLDivElement>) {
         const position = positionAtPointer(event);
-        timeline.current?.style.setProperty("--seek-preview", `${position / loopSeconds * 100}%`);
+        timeline.current?.style.setProperty("--seek-preview", `${position / loopBeats * 100}%`);
         updateRulerValue(event.currentTarget, position);
     }
 
@@ -181,22 +193,22 @@ export default function SoundTimeline({
 
     function positionAtPointer(event: PointerEvent<HTMLDivElement>) {
         const { left, width } = event.currentTarget.getBoundingClientRect();
-        return clampSeek((event.clientX - left) / width * loopSeconds);
+        return clampSeek((event.clientX - left) / width * loopBeats);
     }
 
     function clampSeek(position: number) {
-        return Math.min(loopSeconds, Math.max(0, position));
+        return Math.min(loopBeats, Math.max(0, position));
     }
 
     function seekWithKeyboard(event: KeyboardEvent<HTMLDivElement>) {
         if (!canSeek || seekDrag.current) return;
         const positions: Record<string, number> = {
-            ArrowLeft: rulerPosition - 0.125,
-            ArrowDown: rulerPosition - 0.125,
-            ArrowRight: rulerPosition + 0.125,
-            ArrowUp: rulerPosition + 0.125,
+            ArrowLeft: rulerPosition - BEAT_STEP,
+            ArrowDown: rulerPosition - BEAT_STEP,
+            ArrowRight: rulerPosition + BEAT_STEP,
+            ArrowUp: rulerPosition + BEAT_STEP,
             Home: 0,
-            End: loopSeconds,
+            End: loopBeats,
         };
         if (!Object.hasOwn(positions, event.key)) return;
         event.preventDefault();
@@ -205,7 +217,7 @@ export default function SoundTimeline({
 
     function animatePlayhead(session: PlaybackSession, element: HTMLDivElement) {
         function draw() {
-            drawPlayhead(element, session.audio.elapsedSeconds() % loopSeconds);
+            drawPlayhead(element, secondsToBeats(session.audio.elapsedSeconds(), session.bpm) % loopBeats);
             session.frame = requestAnimationFrame(draw);
         }
         draw();
@@ -230,6 +242,7 @@ export default function SoundTimeline({
 
         const playableTracks = arrangedTracks.filter(({ id, notes }) =>
             notes.length > 0 && (trackId === null || id === trackId));
+        const hasAudio = playableTracks.length > 0 || (trackId === null && metronomeEnabled);
         const previous = playback.current;
         if (previous && previous.trackId === trackId) {
             if (previous.status === "starting" || previous.status === "pausing") return;
@@ -240,7 +253,7 @@ export default function SoundTimeline({
                     await previous.audio.pause();
                     if (playback.current !== previous) return;
                     cancelAnimationFrame(previous.frame);
-                    previous.pausedAt = previous.audio.elapsedSeconds() % loopSeconds;
+                    previous.pausedAt = secondsToBeats(previous.audio.elapsedSeconds(), previous.bpm) % loopBeats;
                     drawPlayhead(element, previous.pausedAt);
                     setPlaybackStatus(previous, "paused");
                 } catch (cause) {
@@ -254,24 +267,25 @@ export default function SoundTimeline({
                     const track = playableTracks[index];
                     return id === track.id && blocks === track.blocks && instrument === track.instrument;
                 });
-            if (sameTracks && seekPosition === null) {
+            if (hasAudio && sameTracks && previous.bpm === bpm && seekPosition === null) {
                 clearSeekDrag();
                 await beginPlayback(previous, element, previous.audio.resume);
                 return;
             }
         }
 
-        if (playableTracks.length === 0) return;
+        if (!hasAudio) return;
 
         clearSeekDrag();
         const position = seekPosition ?? (previous?.trackId === trackId ? previous.pausedAt : 0);
-        const offset = position === loopSeconds ? 0 : position;
+        const offset = position === loopBeats ? 0 : position;
         previous?.dispose();
-        const audio = createTimelineAudio(playableTracks, loopSeconds, offset);
+        const audio = createTimelineAudio(playableTracks, { loopBeats, bpm, offsetBeat: offset, metronomeEnabled });
         const session: PlaybackSession = {
             trackId,
             status: "starting",
             tracks: playableTracks,
+            bpm,
             audio,
             frame: 0,
             pausedAt: offset,
@@ -293,7 +307,7 @@ export default function SoundTimeline({
 
     return (
         <Stack spacing={2}>
-            <Stack direction="row" spacing={2} sx={{ alignItems: "center" }}>
+            <Stack direction="row" spacing={2} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
                 <Button
                     variant="contained"
                     startIcon={mixStatus === "playing" || mixStatus === "pausing" ? <PauseIcon /> : <PlayArrowIcon />}
@@ -303,22 +317,53 @@ export default function SoundTimeline({
                     {mixStatus === "playing" || mixStatus === "pausing" ? "Pause all tracks" : mixStatus === "starting" ? "Starting…" : "Play all tracks"}
                 </Button>
                 {mixStatus !== "stopped" && <Button startIcon={<ReplayIcon />} onClick={reset}>Reset</Button>}
+                <FormControlLabel
+                    label="Metronome"
+                    control={<Switch
+                        checked={metronomeEnabled}
+                        onChange={(_, enabled) => {
+                            playback.current?.audio.setMetronome(enabled);
+                            onMetronomeChange(enabled);
+                        }}
+                    />}
+                />
+                <TextField
+                    label="BPM"
+                    size="small"
+                    type="number"
+                    value={tempoDraft ?? bpm}
+                    disabled={editingLocked}
+                    slotProps={{ htmlInput: { min: MIN_BPM, max: MAX_BPM, step: "any" } }}
+                    onChange={(event) => setTempoDraft(event.target.value)}
+                    onBlur={() => {
+                        if (tempoDraft === null) return;
+                        const nextBpm = Number(tempoDraft);
+                        if (canEdit() && nextBpm !== bpm && nextBpm >= MIN_BPM && nextBpm <= MAX_BPM) {
+                            onBpmChange(nextBpm);
+                        }
+                        setTempoDraft(null);
+                    }}
+                    onKeyDown={(event) => {
+                        if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.target.blur();
+                    }}
+                    sx={{ width: 110 }}
+                />
                 <Typography variant="body2" color="text.secondary">
-                    {loopSeconds} s loop
+                    {Number(loopBeats.toFixed(3))} beats · 4/4
                 </Typography>
             </Stack>
 
             {error && <Alert severity="error">{error}</Alert>}
 
             <Stack ref={timeline} spacing={2} sx={visibleSeek === null ? undefined : {
-                "--seek-position": `${visibleSeek / loopSeconds * 100}%`,
+                "--seek-position": `${visibleSeek / loopBeats * 100}%`,
             }}>
                 {/* The ruler uses the same one-pixel inset as the bordered tracks. */}
                 <Box
                     role={canSeek ? "slider" : undefined}
                     aria-label={canSeek ? "Playhead" : undefined}
                     aria-valuemin={canSeek ? 0 : undefined}
-                    aria-valuemax={canSeek ? loopSeconds : undefined}
+                    aria-valuemax={canSeek ? loopBeats : undefined}
                     aria-valuenow={canSeek ? rulerPosition : undefined}
                     aria-valuetext={canSeek ? formatRulerValue(rulerPosition) : undefined}
                     tabIndex={canSeek ? 0 : -1}
@@ -351,20 +396,20 @@ export default function SoundTimeline({
                         userSelect: "none",
                     }}
                 >
-                    {ticks.map((second) => (
+                    {ticks.map((beat) => (
                         <Typography
-                            key={second}
+                            key={beat}
                             variant="caption"
                             color="text.secondary"
                             sx={{
                                 position: "absolute",
-                                left: `${second * secondWidth}%`,
-                                transform: second === 0 ? undefined
-                                    : loopSeconds - second < 0.5 ? "translateX(-100%)" : "translateX(-50%)",
+                                left: `${beat * beatWidth}%`,
+                                transform: beat === 0 ? undefined
+                                    : loopBeats - beat < tickStep / 2 ? "translateX(-100%)" : "translateX(-50%)",
                                 whiteSpace: "nowrap",
                             }}
                         >
-                            {second} s
+                            {Math.floor(beat / BEATS_PER_BAR) + 1}.{beat % BEATS_PER_BAR + 1}
                         </Typography>
                     ))}
                     {validLoop && <Box sx={{
@@ -443,13 +488,13 @@ export default function SoundTimeline({
                                     borderColor: "divider",
                                     borderRadius: 1,
                                     // Repeat a thin line at each labeled interval.
-                                    backgroundImage: secondWidth
+                                    backgroundImage: beatWidth
                                         ? "linear-gradient(to left, rgba(127,127,127,0.2) 1px, transparent 1px)"
                                         : undefined,
-                                    backgroundSize: secondWidth ? `${secondWidth * tickStep}% 100%` : undefined,
+                                    backgroundSize: beatWidth ? `${beatWidth * gridStep}% 100%` : undefined,
                                 }}
                             >
-                                {notes.map(({ id: blockId, note, start, duration, lane }) => (
+                                {notes.map(({ id: blockId, note, startBeat, durationBeats, lane }) => (
                                     <DraggableSoundBlock
                                         key={blockId}
                                         note={note}
@@ -457,10 +502,10 @@ export default function SoundTimeline({
                                             ? instruments.get(`drum:${midiNoteNumber(note)}`)
                                             : drumKey === null ? undefined : instruments.get(instrument)}
                                         showLabel={drumKey === null}
-                                        start={start}
-                                        duration={duration}
+                                        startBeat={startBeat}
+                                        durationBeats={durationBeats}
                                         lane={lane}
-                                        loopSeconds={loopSeconds}
+                                        loopBeats={loopBeats}
                                         disabled={editingLocked}
                                         onEdit={drumKey === null ? () => {
                                             if (canEdit()) setNoteTarget({ trackId: id, blockId });

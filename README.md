@@ -32,6 +32,8 @@ The frontend uses React, TypeScript, Vite, and SpessaSynth for MIDI playback. Ru
 
 ## Generate a song with Ollama
 
+Set **Generation BPM** to choose a tempo for the whole Song. Leave it on **Auto** to use a tempo in the prompt such as “92 BPM,” “slow” (80 BPM), or “fast” (150 BPM). The default is 120 BPM. Both providers compose on the same sixteenth-note grid across tracks.
+
 Install and start [Ollama](https://ollama.com/), then download the model:
 
 ```sh
@@ -43,7 +45,7 @@ Choose Ollama in the Provider dropdown beside the generation prompt, or call the
 ```sh
 curl -X POST http://localhost:8000/api/songs/generate/ollama \
   -H 'Content-Type: application/json' \
-  -d '{"prompt":"Create a cheerful piano and drum loop"}'
+  -d '{"prompt":"Create a cheerful piano and drum loop","bpm":92}'
 ```
 
 The Provider dropdown defaults to Ollama. OpenAI remains available in the dropdown.

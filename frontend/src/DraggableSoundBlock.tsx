@@ -1,22 +1,26 @@
 import { Box } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
+import { BEAT_STEP } from "./song";
 
 type DraggableSoundBlockProps = {
     note: string;
     label?: string;
     showLabel?: boolean;
-    start: number;
-    duration: number;
+    startBeat: number;
+    durationBeats: number;
     lane: number;
-    loopSeconds: number;
+    loopBeats: number;
     disabled: boolean;
     onEdit?: () => void;
-    onTimingChange: (start: number, duration: number) => void;
+    onTimingChange: (startBeat: number, durationBeats: number) => void;
 };
 
-const minimumResizeSeconds = 0.05;
 type DragMode = "move" | "left" | "right";
+
+function snapBeat(beat: number) {
+    return Math.round(beat / BEAT_STEP) * BEAT_STEP;
+}
 
 // Color follows the note letter across octaves and accidentals.
 const noteColors: Partial<Record<string, { bgcolor: string; color: string }>> = {
@@ -30,9 +34,9 @@ const noteColors: Partial<Record<string, { bgcolor: string; color: string }>> = 
 };
 
 export default function DraggableSoundBlock({
-    note, label = note, showLabel = true, start, duration, lane, loopSeconds, disabled, onEdit, onTimingChange,
+    note, label = note, showLabel = true, startBeat, durationBeats, lane, loopBeats, disabled, onEdit, onTimingChange,
 }: DraggableSoundBlockProps) {
-    const [preview, setPreview] = useState<{ mode: DragMode; start: number; duration: number } | null>(null);
+    const [preview, setPreview] = useState<{ mode: DragMode; startBeat: number; durationBeats: number } | null>(null);
     const block = useRef<HTMLDivElement>(null);
     const drag = useRef<{
         mode: DragMode;
@@ -42,10 +46,10 @@ export default function DraggableSoundBlock({
         trackWidth: number;
         moved: boolean;
     } | null>(null);
-    const maxStart = Math.max(0, loopSeconds - duration);
+    const maxStart = Math.max(0, loopBeats - durationBeats);
     const canMove = !disabled && maxStart > 0;
-    const visibleStart = disabled ? start : preview?.start ?? start;
-    const visibleDuration = disabled ? duration : preview?.duration ?? duration;
+    const visibleStart = disabled ? startBeat : preview?.startBeat ?? startBeat;
+    const visibleDuration = disabled ? durationBeats : preview?.durationBeats ?? durationBeats;
 
     useEffect(() => {
         const pointerId = drag.current?.pointerId;
@@ -92,23 +96,25 @@ export default function DraggableSoundBlock({
         // Allow small pointer jitter on click. Once it becomes a drag, moving back
         // to the starting point still counts as a drag.
         gesture.moved ||= Math.hypot(deltaX, deltaY) >= 5;
-        const offset = deltaX / gesture.trackWidth * loopSeconds;
+        const offset = deltaX / gesture.trackWidth * loopBeats;
         if (gesture.mode !== "move") {
             const fromLeft = gesture.mode === "left";
-            const end = start + duration;
-            const minimum = Math.min(minimumResizeSeconds, duration);
-            const maximum = fromLeft ? end : loopSeconds - start;
-            const requestedDuration = fromLeft ? duration - offset : duration + offset;
+            const end = startBeat + durationBeats;
+            const minimum = Math.min(BEAT_STEP, durationBeats);
+            const maximum = fromLeft ? end : loopBeats - startBeat;
+            const requestedDuration = fromLeft
+                ? end - snapBeat(startBeat + offset)
+                : snapBeat(end + offset) - startBeat;
             const nextDuration = Math.min(maximum, Math.max(minimum, requestedDuration));
-            if (fromLeft && nextDuration !== duration) {
+            if (fromLeft && nextDuration !== durationBeats) {
                 const nextStart = end - nextDuration;
-                // Keep adjacent notes in the same lane by reconstructing duration from the fixed end.
-                return { mode: gesture.mode, moved: gesture.moved, timing: { start: nextStart, duration: end - nextStart } };
+                // Keep adjacent notes in the same lane by reconstructing the duration from the fixed end.
+                return { mode: gesture.mode, moved: gesture.moved, timing: { startBeat: nextStart, durationBeats: end - nextStart } };
             }
-            return { mode: gesture.mode, moved: gesture.moved, timing: { start, duration: nextDuration } };
+            return { mode: gesture.mode, moved: gesture.moved, timing: { startBeat, durationBeats: nextDuration } };
         }
-        const nextStart = canMove ? clampStart(start + offset) : start;
-        return { mode: gesture.mode, moved: gesture.moved, timing: { start: nextStart, duration } };
+        const nextStart = canMove ? clampStart(snapBeat(startBeat + offset)) : startBeat;
+        return { mode: gesture.mode, moved: gesture.moved, timing: { startBeat: nextStart, durationBeats } };
     }
 
     function clearDrag(event: PointerEvent<HTMLDivElement>) {
@@ -125,8 +131,8 @@ export default function DraggableSoundBlock({
         // Decide on release so dragging never opens the editor.
         if (!gesture.moved) {
             onEdit?.();
-        } else if (gesture.timing.start !== start || gesture.timing.duration !== duration) {
-            onTimingChange(gesture.timing.start, gesture.timing.duration);
+        } else if (gesture.timing.startBeat !== startBeat || gesture.timing.durationBeats !== durationBeats) {
+            onTimingChange(gesture.timing.startBeat, gesture.timing.durationBeats);
         }
     }
 
@@ -139,12 +145,12 @@ export default function DraggableSoundBlock({
         }
         if (!canMove) return;
 
-        // Arrow keys nudge the start by an eighth of a second. Home and End go to the boundaries.
+        // Arrow keys move the block by one sixteenth note. Home and End go to the boundaries.
         const keyTimes: Record<string, number> = {
-            ArrowLeft: start - 0.125,
-            ArrowRight: start + 0.125,
-            ArrowDown: start - 0.125,
-            ArrowUp: start + 0.125,
+            ArrowLeft: startBeat - BEAT_STEP,
+            ArrowRight: startBeat + BEAT_STEP,
+            ArrowDown: startBeat - BEAT_STEP,
+            ArrowUp: startBeat + BEAT_STEP,
             Home: 0,
             End: maxStart,
         };
@@ -152,14 +158,14 @@ export default function DraggableSoundBlock({
 
         event.preventDefault();
         const nextStart = clampStart(keyTimes[event.key]);
-        if (nextStart !== start) onTimingChange(nextStart, duration);
+        if (nextStart !== startBeat) onTimingChange(nextStart, durationBeats);
     }
 
     return (
         <Box
             ref={block}
             tabIndex={canMove || (!disabled && onEdit) ? 0 : -1}
-            title={`${label} · ${Number(visibleStart.toFixed(3))} s start · ${Number(visibleDuration.toPrecision(6))} s duration`}
+            title={`${label} · Starts ${Number(visibleStart.toFixed(3))} beats into the loop · ${Number(visibleDuration.toPrecision(6))} beats long`}
             onPointerDown={pointerStart}
             onPointerMove={(event) => {
                 const gesture = updateGesture(event);
@@ -173,8 +179,8 @@ export default function DraggableSoundBlock({
             onKeyDown={handleKeyDown}
             sx={{
                 position: "absolute",
-                left: `${visibleStart / loopSeconds * 100}%`,
-                width: `${visibleDuration / loopSeconds * 100}%`,
+                left: `${visibleStart / loopBeats * 100}%`,
+                width: `${visibleDuration / loopBeats * 100}%`,
                 top: lane * 50 + 5,
                 height: 40,
                 borderRadius: 1,

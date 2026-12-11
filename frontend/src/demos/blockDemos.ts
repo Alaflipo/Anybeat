@@ -1,7 +1,6 @@
-import type { SoundTrack } from "../SoundTimeline";
-import type { Song } from "../song";
+import type { SecondsSong as Song, SecondsTrack } from "../song";
 
-const originalTracks: SoundTrack[] = [
+const originalTracks: SecondsTrack[] = [
     {
         id: "melody",
         name: "Melody",

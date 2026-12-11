@@ -1,5 +1,5 @@
 import { demoTrack } from "./demoData";
-import type { Song } from "../song";
+import type { SecondsSong as Song } from "../song";
 import type { NoteEvent } from "./demoData";
 
 export const drumBreak: Song = {

@@ -1,10 +1,11 @@
 import type { Song } from "./song";
+import { DEFAULT_BPM, MAX_BPM, MIN_BPM, secondsToBeats } from "./song";
 import { parseMidi } from "midi-file";
 import { instruments, midiNoteName } from "./generalMidi";
 import type { Instrument } from "./generalMidi";
 import type { SoundTrack } from "./SoundTimeline";
 
-export function importMidi(buffer: ArrayBuffer, filename: string): Song {
+export function importMidi(buffer: ArrayBuffer, filename: string): { song: Song; notice?: string } {
     const bytes = new Uint8Array(buffer);
     if (bytes.length < 14 || String.fromCharCode(...bytes.subarray(0, 4)) !== "MThd") {
         throw new Error("Select a valid Standard MIDI file.");
@@ -31,23 +32,33 @@ export function importMidi(buffer: ArrayBuffer, filename: string): Song {
         }));
     }).sort((a, b) => a.tick - b.tick);
 
+    // Tempo events at the start define the Song's BPM. Later tempo changes
+    // are flattened while keeping each note at its original musical position.
+    let initialTempo = 60_000_000 / DEFAULT_BPM;
+    for (const { tick, event } of events) {
+        if (tick > 0) break;
+        if (event.type === "setTempo" && event.microsecondsPerBeat > 0) initialTempo = event.microsecondsPerBeat;
+    }
+    const sourceBpm = 60_000_000 / initialTempo;
+    const bpm = Math.min(MAX_BPM, Math.max(MIN_BPM, sourceBpm));
+    const hasTempoChanges = events.some(({ tick, event }) =>
+        tick > 0 && event.type === "setTempo" && event.microsecondsPerBeat > 0 && event.microsecondsPerBeat !== initialTempo);
+    const notice = hasTempoChanges
+        ? "This MIDI uses tempo changes. The editor uses one BPM for the whole Song."
+        : bpm !== sourceBpm ? `The MIDI tempo was adjusted to ${bpm} BPM.` : undefined;
+
     const programs = Array<number>(16).fill(0);
     const output = new Map<string, SoundTrack & { blocks: SoundTrack["blocks"][number][] }>();
-    type PendingNote = { start: number; velocity: number; track: NonNullable<ReturnType<typeof output.get>> };
+    type PendingNote = { startBeat: number; velocity: number; track: NonNullable<ReturnType<typeof output.get>> };
     const active = new Map<number, PendingNote[]>();
-    let seconds = 0;
-    let previousTick = 0;
-    let secondsPerBeat = 0.5;
+    let beat = 0;
     let blockId = 0;
 
-    // Merge the file's tracks in time order so tempo and program changes affect subsequent notes.
+    // Merge the file's tracks in time order so program changes affect subsequent notes.
     for (const { tick, event, trackIndex } of events) {
-        seconds += (tick - previousTick) * (ticksPerBeat ? secondsPerBeat / ticksPerBeat : 1 / ticksPerSecond);
-        previousTick = tick;
+        beat = ticksPerBeat ? tick / ticksPerBeat : secondsToBeats(tick / ticksPerSecond, bpm);
 
-        if (event.type === "setTempo") {
-            secondsPerBeat = event.microsecondsPerBeat / 1_000_000;
-        } else if (event.type === "programChange") {
+        if (event.type === "programChange") {
             programs[event.channel] = event.programNumber;
         } else if (event.type === "noteOn" || event.type === "noteOff") {
             const key = event.channel * 128 + event.noteNumber;
@@ -62,18 +73,18 @@ export function importMidi(buffer: ArrayBuffer, filename: string): Song {
                     output.set(id, track);
                 }
                 const pending = active.get(key) ?? [];
-                pending.push({ start: seconds, velocity: event.velocity, track });
+                pending.push({ startBeat: beat, velocity: event.velocity, track });
                 active.set(key, pending);
             } else {
                 const pending = active.get(key);
                 const note = pending?.shift();
                 if (pending?.length === 0) active.delete(key);
-                if (note && seconds > note.start) {
+                if (note && beat > note.startBeat) {
                     note.track.blocks.push({
                         id: `midi-note-${blockId++}`,
                         note: midiNoteName(event.noteNumber),
-                        start: note.start,
-                        duration: seconds - note.start,
+                        startBeat: note.startBeat,
+                        durationBeats: beat - note.startBeat,
                         velocity: note.velocity,
                     });
                 }
@@ -82,9 +93,12 @@ export function importMidi(buffer: ArrayBuffer, filename: string): Song {
     }
 
     const arrangedTracks = [...output.values()].filter(({ blocks }) => blocks.length > 0);
-    if (!arrangedTracks.length || !Number.isFinite(seconds) || seconds <= 0) {
+    if (!arrangedTracks.length || !Number.isFinite(beat) || beat <= 0) {
         throw new Error("The MIDI file contains no playable notes.");
     }
 
-    return { name: filename.replace(/\.midi?$/i, ""), tracks: arrangedTracks, loopSeconds: seconds };
+    return {
+        song: { name: filename.replace(/\.midi?$/i, ""), bpm, tracks: arrangedTracks, loopBeats: beat },
+        notice,
+    };
 }

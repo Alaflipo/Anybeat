@@ -6,7 +6,10 @@ import httpx
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from songs import SONG_EDIT_INSTRUCTIONS, SONG_INSTRUCTIONS, SONG_SCHEMA, Song
+from songs import (
+    DEFAULT_BPM, GENERATED_SONG_SCHEMA, SONG_EDIT_INSTRUCTIONS, SONG_SCHEMA,
+    GeneratedSong, Song, choose_generation_bpm, generation_instructions,
+)
 
 
 IMAGE_INTERPRETATION_SCHEMA = {
@@ -76,21 +79,22 @@ def interpret_image(image: bytes, mime_type: str) -> dict[str, str]:
         raise HTTPException(status_code=502, detail="Image interpretation failed") from None
 
 
-def generate_song(prompt: str) -> Song:
+def generate_song(prompt: str, bpm: float | None = None) -> Song:
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         raise HTTPException(status_code=503, detail="Song generation is not configured")
     model = os.environ.get("OPENAI_SONG_MODEL", "gpt-6.2-sol")
+    bpm = choose_generation_bpm(prompt, bpm)
     try:
         response = httpx.post(
             "https://api.openai.com/v1/responses",
             headers={"Authorization": f"Bearer {api_key}"},
             json={
                 "model": model,
-                "instructions": SONG_INSTRUCTIONS,
+                "instructions": generation_instructions(bpm),
                 "input": prompt,
                 "max_output_tokens": 6000,
-                "text": {"format": {"type": "json_schema", "name": "song", "strict": True, "schema": SONG_SCHEMA}},
+                "text": {"format": {"type": "json_schema", "name": "song", "strict": True, "schema": GENERATED_SONG_SCHEMA}},
             },
             timeout=90,
         )
@@ -107,11 +111,7 @@ def generate_song(prompt: str) -> Song:
             for content in item["content"]
             if content["type"] == "output_text"
         )
-        song = Song.model_validate_json(text)
-        # if not 4 <= song.loopSeconds <= 16 or len(song.tracks) > 4 or not any(track.blocks for track in song.tracks):
-        #     raise ValueError("Generated song exceeds arrangement limits")
-        print(song); 
-        return song
+        return GeneratedSong.model_validate_json(text).to_song(bpm)
     except (httpx.HTTPError, ValueError, ValidationError, KeyError, StopIteration, TypeError, IndexError):
         raise HTTPException(status_code=502, detail="Song generation failed") from None
 
@@ -121,8 +121,10 @@ def edit_song(prompt: str, existing_song: Song) -> Song:
     if not api_key:
         raise HTTPException(status_code=503, detail="Song editing is not configured")
     model = os.environ.get("OPENAI_SONG_MODEL", "gpt-6.2-sol")
+    bpm = existing_song.bpm or DEFAULT_BPM
     existing_data = {
         "name": existing_song.name,
+        "bpm": bpm,
         "loopSeconds": existing_song.loopSeconds,
         "tracks": [
             {
@@ -147,7 +149,10 @@ def edit_song(prompt: str, existing_song: Song) -> Song:
             headers={"Authorization": f"Bearer {api_key}"},
             json={
                 "model": model,
-                "instructions": SONG_EDIT_INSTRUCTIONS,
+                "instructions": (
+                    f"{SONG_EDIT_INSTRUCTIONS} The existing tempo is {bpm:g} BPM. "
+                    f"Each beat lasts {60 / bpm:g} seconds."
+                ),
                 "input": f"Existing Song:\n{json.dumps(existing_data)}\n\nRequested changes:\n{prompt}",
                 "max_output_tokens": 6000,
                 "text": {"format": {"type": "json_schema", "name": "song", "strict": True, "schema": SONG_SCHEMA}},

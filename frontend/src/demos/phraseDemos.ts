@@ -1,5 +1,5 @@
 import { demoTrack, eventsToBlocks } from "./demoData";
-import type { Song } from "../song";
+import type { SecondsSong as Song } from "../song";
 
 export const angry: Song = {
     name: "Angry",

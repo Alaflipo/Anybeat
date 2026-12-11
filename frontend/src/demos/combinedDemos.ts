@@ -1,4 +1,4 @@
-import type { Song } from "../song";
+import type { SecondsSong as Song } from "../song";
 import { drumBreak, pop } from "./patternDemos";
 import { jazz } from "./phraseDemos";
 

@@ -1,4 +1,5 @@
-import type { Song } from "./song";
+import { DEFAULT_BPM, beatsToSeconds, secondsToBeats } from "./song";
+import type { SecondsSong, Song } from "./song";
 
 export type SongSummary = {
     id: string;
@@ -13,6 +14,21 @@ export type ImageSongResult = {
     musicPrompt: string;
     song: SavedSong;
 };
+
+function readSavedSong({ id, name, bpm = DEFAULT_BPM, loopSeconds, tracks }: SecondsSong & { id: string }): SavedSong {
+    return {
+        id, name, bpm,
+        loopBeats: secondsToBeats(loopSeconds, bpm),
+        tracks: tracks.map((track) => ({
+            ...track,
+            blocks: track.blocks.map(({ start, duration, ...block }) => ({
+                ...block,
+                startBeat: secondsToBeats(start, bpm),
+                durationBeats: secondsToBeats(duration, bpm),
+            })),
+        })),
+    };
+}
 
 async function request(path: string, options?: RequestInit, timeoutMs = 15_000) {
     const response = await fetch(`/api/songs${path}`, {
@@ -34,11 +50,23 @@ async function request(path: string, options?: RequestInit, timeoutMs = 15_000) 
     return response;
 }
 
-export async function saveSong({ name, loopSeconds, tracks }: Song, id?: string): Promise<SongSummary> {
+export async function saveSong({ name, bpm, loopBeats, tracks }: Song, id?: string): Promise<SongSummary> {
+    const body: SecondsSong = {
+        name, bpm,
+        loopSeconds: beatsToSeconds(loopBeats, bpm),
+        tracks: tracks.map((track) => ({
+            ...track,
+            blocks: track.blocks.map(({ startBeat, durationBeats, ...block }) => ({
+                ...block,
+                start: beatsToSeconds(startBeat, bpm),
+                duration: beatsToSeconds(durationBeats, bpm),
+            })),
+        })),
+    };
     const response = await request(id === undefined ? "" : `/${encodeURIComponent(id)}`, {
         method: id === undefined ? "POST" : "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, loopSeconds, tracks }),
+        body: JSON.stringify(body),
     });
     return response.json();
 }
@@ -48,20 +76,20 @@ export async function listSongs(): Promise<SongSummary[]> {
 }
 
 export async function loadSong(id: string): Promise<Song> {
-    return (await request(`/${encodeURIComponent(id)}`)).json();
+    return readSavedSong(await (await request(`/${encodeURIComponent(id)}`)).json());
 }
 
 export type GenerationProvider = "openai" | "ollama";
 
-export async function generateSong(prompt: string, provider: GenerationProvider): Promise<SavedSong> {
+export async function generateSong(prompt: string, provider: GenerationProvider, bpm?: number): Promise<SavedSong> {
     const path = provider === "ollama" ? "/generate/ollama" : "/generate";
     const timeoutMs = provider === "ollama" ? 120_000 : 60_000;
     const response = await request(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, bpm }),
     }, timeoutMs);
-    return response.json();
+    return readSavedSong(await response.json());
 }
 
 export async function generateSongFromImage(image: File): Promise<ImageSongResult> {
@@ -71,7 +99,8 @@ export async function generateSongFromImage(image: File): Promise<ImageSongResul
         method: "POST",
         body: form,
     }, 180_000);
-    return response.json();
+    const { song, ...interpretation }: Omit<ImageSongResult, "song"> & { song: SecondsSong & { id: string } } = await response.json();
+    return { ...interpretation, song: readSavedSong(song) };
 }
 
 export async function editSong(id: string, prompt: string): Promise<SavedSong> {
@@ -80,5 +109,5 @@ export async function editSong(id: string, prompt: string): Promise<SavedSong> {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt }),
     }, 110_000);
-    return response.json();
+    return readSavedSong(await response.json());
 }

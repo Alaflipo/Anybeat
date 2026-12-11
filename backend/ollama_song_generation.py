@@ -5,10 +5,11 @@ import ollama
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from songs import SONG_INSTRUCTIONS, SONG_SCHEMA, Song
+from songs import GENERATED_SONG_SCHEMA, GeneratedSong, Song, choose_generation_bpm, generation_instructions
 
 
-def generate_song_with_ollama(prompt: str) -> Song:
+def generate_song_with_ollama(prompt: str, bpm: float | None = None) -> Song:
+    bpm = choose_generation_bpm(prompt, bpm)
     model = os.environ.get("OLLAMA_MODEL", "qwen3.5:2b")
     base_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
     client = ollama.Client(host=base_url, timeout=120.0)
@@ -16,15 +17,15 @@ def generate_song_with_ollama(prompt: str) -> Song:
         response = client.chat(
             model=model,
             messages=[
-                {"role": "system", "content": SONG_INSTRUCTIONS},
+                {"role": "system", "content": generation_instructions(bpm)},
                 {"role": "user", "content": prompt},
             ],
-            format=SONG_SCHEMA,
+            format=GENERATED_SONG_SCHEMA,
             options={"temperature": 0},
             stream=False,
             think=False,
         )
-        return Song.model_validate_json(response.message.content)
+        return GeneratedSong.model_validate_json(response.message.content).to_song(bpm)
     except ConnectionError:
         raise HTTPException(
             status_code=503,

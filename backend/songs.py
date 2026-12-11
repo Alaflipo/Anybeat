@@ -12,14 +12,20 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+DEFAULT_BPM = 120
+BPM = Annotated[float, Field(ge=1, le=1000)]
+STEPS_PER_BEAT = 4
+STEPS_PER_BAR = 16
+MAX_GENERATED_BARS = 4
+MAX_GENERATED_TRACKS = 10
+
+
 class SongData(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
-class NoteBlock(SongData):
+class NoteData(SongData):
     id: Annotated[str, Field(min_length=1)]
-    start: Annotated[float, Field(ge=0)]
-    duration: Annotated[float, Field(gt=0)]
     note: str
     velocity: Annotated[int, Field(ge=1, le=127)] | None = None
 
@@ -36,11 +42,15 @@ class NoteBlock(SongData):
         raise ValueError("Expected a note name in the MIDI pitch range")
 
 
-class Track(SongData):
+class NoteBlock(NoteData):
+    start: Annotated[float, Field(ge=0)]
+    duration: Annotated[float, Field(gt=0)]
+
+
+class TrackData(SongData):
     id: Annotated[str, Field(min_length=1)]
     name: str
     instrument: str
-    blocks: list[NoteBlock]
 
     @field_validator("instrument")
     @classmethod
@@ -55,8 +65,13 @@ class Track(SongData):
         raise ValueError("Expected a supported General MIDI instrument")
 
 
+class Track(TrackData):
+    blocks: list[NoteBlock]
+
+
 class Song(SongData):
     name: str
+    bpm: BPM | None = None
     loopSeconds: Annotated[float, Field(gt=0)]
     tracks: Annotated[list[Track], Field(min_length=1)]
 
@@ -96,10 +111,63 @@ class GenerationRequest(SongData):
         return value
 
 
+class TextGenerationRequest(GenerationRequest):
+    bpm: BPM | None = None
+
+
 class SongSummary(BaseModel):
     id: str
     name: str
     updatedAt: str
+
+
+def choose_generation_bpm(prompt: str, bpm: float | None = None) -> float:
+    if bpm is not None:
+        return bpm
+    explicit = re.search(r"(?<![\w.])([+-]?\d+(?:\.\d+)?)\s*bpm\b", prompt, re.IGNORECASE)
+    if explicit and 1 <= (prompt_bpm := float(explicit[1])) <= 1000:
+        return prompt_bpm
+    pace = re.search(r"\b(slow|fast)\b", prompt, re.IGNORECASE)
+    return {"slow": 80, "fast": 150}[pace[1].lower()] if pace else DEFAULT_BPM
+
+
+class GeneratedNoteBlock(NoteData):
+    startStep: Annotated[int, Field(ge=0, lt=MAX_GENERATED_BARS * STEPS_PER_BAR)]
+    durationSteps: Annotated[int, Field(ge=1, le=MAX_GENERATED_BARS * STEPS_PER_BAR)]
+
+
+class GeneratedTrack(TrackData):
+    blocks: list[GeneratedNoteBlock]
+
+
+class GeneratedSong(SongData):
+    name: str
+    bars: Annotated[int, Field(ge=1, le=MAX_GENERATED_BARS)]
+    tracks: Annotated[list[GeneratedTrack], Field(min_length=1, max_length=MAX_GENERATED_TRACKS)]
+
+    def to_song(self, bpm: float) -> Song:
+        if not any(track.blocks for track in self.tracks):
+            raise ValueError("A generated Song must contain notes")
+
+        seconds_per_step = 60 / (bpm * STEPS_PER_BEAT)
+        tracks = [
+            Track(
+                id=track.id, name=track.name, instrument=track.instrument,
+                blocks=[
+                    NoteBlock(
+                        id=block.id, note=block.note, velocity=block.velocity,
+                        start=block.startStep * seconds_per_step,
+                        duration=block.durationSteps * seconds_per_step,
+                    )
+                    for block in track.blocks
+                ],
+            )
+            for track in self.tracks
+        ]
+        return Song(
+            name=self.name, bpm=bpm, tracks=tracks,
+            loopSeconds=self.bars * STEPS_PER_BAR * seconds_per_step,
+        )
 
 
 @contextmanager
@@ -140,43 +208,49 @@ def timestamp() -> str:
 MIDI_PITCH_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 MIDI_NOTE_NAMES = [f"{MIDI_PITCH_NAMES[number % 12]}{number // 12 - 1}" for number in range(128)]
 
-# OpenAI's strict JSON Schema subset needs a required nullable velocity; Song remains the validation authority.
-NOTE_BLOCK_SCHEMA = {
-    "type": "object",
-    "properties": {
+# Strict structured output needs all properties required, including nullable velocity.
+def strict_object(properties: dict) -> dict:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+def song_schema(loop_size: dict, timing: dict) -> dict:
+    block = strict_object({
         "id": {"type": "string"},
-        "start": {"type": "number"},
-        "duration": {"type": "number"},
+        **timing,
         "note": {"type": "string", "enum": MIDI_NOTE_NAMES},
         "velocity": {"type": ["integer", "null"], "minimum": 1, "maximum": 127},
-    },
-    "required": ["id", "start", "duration", "note", "velocity"],
-    "additionalProperties": False,
-}
-
-SONG_SCHEMA = {
-    "type": "object",
-    "properties": {
+    })
+    track = strict_object({
+        "id": {"type": "string"},
         "name": {"type": "string"},
-        "loopSeconds": {"type": "number"},
-        "tracks": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string"},
-                    "name": {"type": "string"},
-                    "instrument": {"type": "string"},
-                    "blocks": {"type": "array", "items": NOTE_BLOCK_SCHEMA},
-                },
-                "required": ["id", "name", "instrument", "blocks"],
-                "additionalProperties": False,
-            },
-        },
+        "instrument": {"type": "string"},
+        "blocks": {"type": "array", "items": block},
+    })
+    return strict_object({
+        "name": {"type": "string"},
+        **loop_size,
+        "tracks": {"type": "array", "items": track},
+    })
+
+
+SONG_SCHEMA = song_schema(
+    {"loopSeconds": {"type": "number"}},
+    {"start": {"type": "number"}, "duration": {"type": "number"}},
+)
+
+GENERATED_SONG_SCHEMA = song_schema(
+    {"bars": {"type": "integer", "minimum": 1, "maximum": MAX_GENERATED_BARS}},
+    {
+        "startStep": {"type": "integer", "minimum": 0, "maximum": MAX_GENERATED_BARS * STEPS_PER_BAR - 1},
+        "durationSteps": {"type": "integer", "minimum": 1, "maximum": MAX_GENERATED_BARS * STEPS_PER_BAR},
     },
-    "required": ["name", "loopSeconds", "tracks"],
-    "additionalProperties": False,
-}
+)
+
 
 SONG_INSTRUCTIONS = (
     "Compose a playable Anybeat Song matching the user's musical idea. "
@@ -188,10 +262,26 @@ SONG_INSTRUCTIONS = (
     "Use null velocity when no velocity is needed."
 )
 
+def generation_instructions(bpm: float) -> str:
+    return (
+        f"Compose a playable Anybeat Song based on the user prompt at a fixed tempo of {bpm:g} BPM in 4/4. "
+        f"Use 1 to {MAX_GENERATED_BARS} complete bars and up to {MAX_GENERATED_TRACKS} tracks, with at least one note. "
+        "All tracks share the same grid. Each integer step is one sixteenth note. "
+        "Beat starts in the first bar are steps 0, 4, 8, and 12. Bar 2 begins at step 16. "
+        "Set startStep to the note's grid position and durationSteps to its length. "
+        "For example, a quarter note starting on beat 2 has startStep 4 and durationSteps 4. "
+        "Every note must end by bars times 16. Align the tracks rhythmically while allowing syncopation. "
+        "Use instruments drum-kit, program:0 through program:127, or drum:35 through drum:81. "
+        "Use MIDI pitch names such as C4 in the note field, including for drum hits. "
+        "Give tracks unique IDs and blocks unique IDs within each track. Use null for an unspecified velocity."
+    )
+
+
 SONG_EDIT_INSTRUCTIONS = (
     "Edit the existing Anybeat Song according to the user's requested changes. "
     "Preserve musical material the user did not ask to change when possible. "
     "Return the complete updated Song, not a description of the changes. "
+    "Keep the existing BPM and align new beats across tracks with that tempo's 4/4 grid. "
     "Restrict the Song to 4 to 16 seconds in length, with no more than 10 tracks, "
     "and at least one track containing note blocks. "
     "Use instruments drum-kit, program:0 through program:127, or drum:35 through drum:81. "

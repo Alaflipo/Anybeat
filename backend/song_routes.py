@@ -10,6 +10,7 @@ from songs import (
     SavedSong,
     Song,
     SongSummary,
+    TextGenerationRequest,
     connect,
     save_song,
     timestamp,
@@ -58,14 +59,14 @@ def generate_song_from_image(request: Request, image: UploadFile = File(...)) ->
 
 
 @router.post("/generate", status_code=201, response_model_exclude_none=True)
-def generate_and_save_song(data: GenerationRequest, request: Request) -> SavedSong:
-    song = generate_song(data.prompt)
+def generate_and_save_song(data: TextGenerationRequest, request: Request) -> SavedSong:
+    song = generate_song(data.prompt, data.bpm)
     return save_song(song, request.app.state.song_db_path, data.prompt)
 
 
 @router.post("/generate/ollama", status_code=201, response_model_exclude_none=True)
-def generate_and_save_song_with_ollama(data: GenerationRequest, request: Request) -> SavedSong:
-    song = generate_song_with_ollama(data.prompt)
+def generate_and_save_song_with_ollama(data: TextGenerationRequest, request: Request) -> SavedSong:
+    song = generate_song_with_ollama(data.prompt, data.bpm)
     return save_song(song, request.app.state.song_db_path, data.prompt)
 
 
@@ -73,7 +74,7 @@ def generate_and_save_song_with_ollama(data: GenerationRequest, request: Request
 def edit_and_save_song(song_id: str, data: GenerationRequest, request: Request) -> SavedSong:
     existing_song = load_song(song_id, request)
     edited_song = edit_song(data.prompt, existing_song)
-    return update_song(song_id, edited_song, request)
+    return update_song(song_id, edited_song.model_copy(update={"bpm": existing_song.bpm}), request)
 
 
 @router.post("", status_code=201, response_model_exclude_none=True)

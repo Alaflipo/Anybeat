@@ -5,13 +5,14 @@ import {
 import { useEffect, useRef, useState } from "react";
 import SoundTimeline from "./SoundTimeline";
 import type { SoundBlock, SoundTrack } from "./SoundTimeline";
+import { DEFAULT_BPM, MAX_BPM, MIN_BPM } from "./song";
 import type { Song } from "./song";
 import { importMidi } from "./importMidi";
 import { editSong, generateSong, generateSongFromImage, listSongs, loadSong, saveSong } from "./songApi";
 import type { GenerationProvider, ImageSongResult, SavedSong, SongSummary } from "./songApi";
 
 type OperationStatus = { kind: "pending" | "success" | "error"; message: string };
-type Editor = { song: Song; saved?: { id: string; tracks: Song["tracks"] } };
+type Editor = { song: Song; saved?: { id: string; song: Song }; notice?: string };
 type OpenEditor = () => Promise<Editor> | Editor;
 type ProtectedAction = { run: (save: boolean) => Promise<void> };
 
@@ -28,7 +29,7 @@ function createPianoTrack(tracks: readonly SoundTrack[]): SoundTrack {
 async function loadSavedEditor(id: string): Promise<Editor> {
     try {
         const song = await loadSong(id);
-        return { song, saved: { id, tracks: song.tracks } };
+        return { song, saved: { id, song } };
     } catch {
         throw new Error("Could not open this song. Select it again to retry.");
     }
@@ -37,6 +38,7 @@ async function loadSavedEditor(id: string): Promise<Editor> {
 export default function App() {
     const [editor, setEditor] = useState<Editor | null>(null);
     const [editorVersion, setEditorVersion] = useState(0);
+    const [metronomeEnabled, setMetronomeEnabled] = useState(false);
     const [librarySongs, setLibrarySongs] = useState<SongSummary[]>([]);
     const [libraryLoading, setLibraryLoading] = useState(true);
     const [libraryError, setLibraryError] = useState("");
@@ -44,6 +46,7 @@ export default function App() {
     const [openStatus, setOpenStatus] = useState<OperationStatus | null>(null);
     const [saveStatus, setSaveStatus] = useState<OperationStatus | null>(null);
     const [generationPrompt, setGenerationPrompt] = useState("");
+    const [generationTempo, setGenerationTempo] = useState("");
     const [generationProvider, setGenerationProvider] = useState<GenerationProvider>("ollama");
     const [generationStatus, setGenerationStatus] = useState<OperationStatus | null>(null);
     const [imageFile, setImageFile] = useState<File | null>(null);
@@ -52,7 +55,7 @@ export default function App() {
     const [editStatus, setEditStatus] = useState<OperationStatus | null>(null);
     const [generatedToOpen, setGeneratedToOpen] = useState<{
         song: SavedSong;
-        discardedTracks?: Song["tracks"];
+        discardedSong?: Song;
     } | null>(null);
     const [replacement, setReplacement] = useState<ProtectedAction | null>(null);
     const fileInput = useRef<HTMLInputElement>(null);
@@ -60,12 +63,15 @@ export default function App() {
     const nextUntitled = useRef(1);
     const song = editor?.song;
     const savedId = editor?.saved?.id;
-    const isUnsaved = Boolean(editor && song?.tracks !== editor.saved?.tracks);
+    const isUnsaved = Boolean(editor && song !== editor.saved?.song);
     const isOpening = libraryLoading || openStatus?.kind === "pending";
     const busy = isOpening || saveStatus?.kind === "pending";
     const isGenerating = generationStatus?.kind === "pending";
     const isEditing = editStatus?.kind === "pending";
     const replacementBusy = busy || isGenerating || isEditing;
+    const generationBpm = generationTempo === "" ? undefined : Number(generationTempo);
+    const invalidGenerationBpm = generationBpm !== undefined &&
+        (!Number.isFinite(generationBpm) || generationBpm < MIN_BPM || generationBpm > MAX_BPM);
 
     useEffect(() => {
         let cancelled = false;
@@ -135,15 +141,16 @@ export default function App() {
     async function startGeneration(
         prompt: string,
         provider: GenerationProvider,
-        discardedTracks?: Song["tracks"],
+        bpm?: number,
+        discardedSong?: Song,
     ) {
         setGenerationPrompt("");
         setGenerationStatus({ kind: "pending", message: "Generating and saving your Song…" });
         try {
-            const generated = await generateSong(prompt, provider);
+            const generated = await generateSong(prompt, provider, bpm);
             addSongToLibrary({ id: generated.id, name: generated.name });
-            setGenerationStatus({ kind: "success", message: `Song ready and saved: “${generated.name}”.` });
-            setGeneratedToOpen({ song: generated, discardedTracks });
+            setGenerationStatus({ kind: "success", message: `Song ready at ${generated.bpm} BPM: “${generated.name}”.` });
+            setGeneratedToOpen({ song: generated, discardedSong });
         } catch (cause) {
             const message = cause instanceof Error ? cause.message : "Could not generate a Song.";
             setGenerationStatus({
@@ -154,20 +161,20 @@ export default function App() {
     }
 
     function requestGeneration() {
-        if (replacementBusy || !generationPrompt.trim()) return;
+        if (replacementBusy || !generationPrompt.trim() || invalidGenerationBpm) return;
         const prompt = generationPrompt;
         const provider = generationProvider;
         if (isUnsaved) {
             setSaveStatus(null);
-            setReplacement({ run: (save) => startGeneration(prompt, provider, save ? undefined : song?.tracks) });
+            setReplacement({ run: (save) => startGeneration(prompt, provider, generationBpm, save ? undefined : song) });
         } else {
-            void startGeneration(prompt, provider);
+            void startGeneration(prompt, provider, generationBpm);
         }
     }
 
     async function startImageGeneration(
         image: File,
-        discardedTracks?: Song["tracks"],
+        discardedSong?: Song,
     ) {
         setImageInterpretation(null);
         setGenerationStatus({ kind: "pending", message: "Interpreting the image and generating your Song…" });
@@ -181,7 +188,7 @@ export default function App() {
             });
             setGenerationStatus({ kind: "success", message: `Song ready and saved: “${result.song.name}”.` });
             setImageFile(null);
-            setGeneratedToOpen({ song: result.song, discardedTracks });
+            setGeneratedToOpen({ song: result.song, discardedSong });
         } catch (cause) {
             setGenerationStatus({
                 kind: "error",
@@ -195,7 +202,7 @@ export default function App() {
         const image = imageFile;
         if (isUnsaved) {
             setSaveStatus(null);
-            setReplacement({ run: (save) => startImageGeneration(image, save ? undefined : song?.tracks) });
+            setReplacement({ run: (save) => startImageGeneration(image, save ? undefined : song) });
         } else {
             void startImageGeneration(image);
         }
@@ -213,7 +220,7 @@ export default function App() {
             const edited = await editSong(id, prompt);
             setEditor({
                 song: edited,
-                saved: { id: edited.id, tracks: edited.tracks },
+                saved: { id: edited.id, song: edited },
             });
             setEditorVersion((version) => version + 1);
             addSongToLibrary({ id: edited.id, name: edited.name });
@@ -235,7 +242,7 @@ export default function App() {
             const saved = await saveSong(song, savedId);
             setEditor((current) => current && {
                 ...current,
-                saved: { id: saved.id, tracks: song.tracks },
+                saved: { id: saved.id, song },
             });
             addSongToLibrary(saved);
             setSaveStatus({ kind: "success", message: `Song saved: ${name}.` });
@@ -260,9 +267,9 @@ export default function App() {
         const timer = window.setTimeout(() => {
             const open = () => ({
                 song: generatedToOpen.song,
-                saved: { id: generatedToOpen.song.id, tracks: generatedToOpen.song.tracks },
+                saved: { id: generatedToOpen.song.id, song: generatedToOpen.song },
             });
-            if (isUnsaved && editor?.song.tracks !== generatedToOpen.discardedTracks) {
+            if (isUnsaved && editor?.song !== generatedToOpen.discardedSong) {
                 setSaveStatus(null);
                 setReplacement({ run: () => replaceEditor(open) });
             } else {
@@ -297,8 +304,8 @@ export default function App() {
     }
 
     function addBlock(trackId: string, note: string) {
-        const loopSeconds = song?.loopSeconds;
-        if (loopSeconds === undefined) return;
+        const loopBeats = song?.loopBeats;
+        if (loopBeats === undefined) return;
         editTrackBlocks(trackId, (blocks) => {
             const ids = new Set(blocks.map(({ id }) => id));
             let index = blocks.length;
@@ -307,8 +314,8 @@ export default function App() {
             return [...blocks, {
                 id: `added-note-${index}`,
                 note,
-                start: 0,
-                duration: Math.min(0.5, loopSeconds),
+                startBeat: 0,
+                durationBeats: Math.min(1, loopBeats),
             }];
         });
     }
@@ -318,9 +325,9 @@ export default function App() {
             block.id === blockId ? { ...block, note } : block));
     }
 
-    function changeBlockTiming(trackId: string, blockId: string, start: number, duration: number) {
+    function changeBlockTiming(trackId: string, blockId: string, startBeat: number, durationBeats: number) {
         editTrackBlocks(trackId, (blocks) => blocks.map((block) =>
-            block.id === blockId ? { ...block, start, duration } : block));
+            block.id === blockId ? { ...block, startBeat, durationBeats } : block));
     }
 
     return (
@@ -350,7 +357,8 @@ export default function App() {
                     <Button disabled={replacementBusy} onClick={() => requestReplacement(() => ({
                         song: {
                             name: `Untitled song ${nextUntitled.current++}`,
-                            loopSeconds: 8,
+                            bpm: DEFAULT_BPM,
+                            loopBeats: 16,
                             tracks: [createPianoTrack([])],
                         },
                     }))}>New song</Button>
@@ -366,9 +374,7 @@ export default function App() {
                         onChange={(event) => {
                             const file = event.target.files?.[0];
                             event.target.value = "";
-                            if (file) requestReplacement(async () => ({
-                                song: importMidi(await file.arrayBuffer(), file.name),
-                            }));
+                            if (file) requestReplacement(async () => importMidi(await file.arrayBuffer(), file.name));
                         }}
                     />
                 </Stack>
@@ -395,9 +401,22 @@ export default function App() {
                         <MenuItem value="ollama">Ollama</MenuItem>
                         <MenuItem value="openai">OpenAI</MenuItem>
                     </TextField>
+                    <TextField
+                        label="Generation BPM"
+                        placeholder="Auto"
+                        type="number"
+                        size="small"
+                        value={generationTempo}
+                        error={invalidGenerationBpm}
+                        helperText={invalidGenerationBpm ? `Enter ${MIN_BPM}–${MAX_BPM} BPM` : undefined}
+                        disabled={replacementBusy}
+                        onChange={(event) => setGenerationTempo(event.target.value)}
+                        slotProps={{ htmlInput: { min: MIN_BPM, max: MAX_BPM, step: "any" }, inputLabel: { shrink: true } }}
+                        sx={{ width: "min(100%, 150px)" }}
+                    />
                     <Button
                         variant="contained"
-                        disabled={replacementBusy || !generationPrompt.trim()}
+                        disabled={replacementBusy || !generationPrompt.trim() || invalidGenerationBpm}
                         onClick={requestGeneration}
                     >Generate</Button>
                 </Stack>
@@ -490,12 +509,19 @@ export default function App() {
                         {saveStatus.message}
                     </Alert>
                 )}
+                {editor?.notice && <Alert severity="info" sx={{ mb: 2 }}>{editor.notice}</Alert>}
                 {song && (
                     <Box inert={isOpening}>
                         <SoundTimeline
                             key={editorVersion}
                             tracks={song.tracks}
-                            loopSeconds={song.loopSeconds}
+                            loopBeats={song.loopBeats}
+                            bpm={song.bpm}
+                            metronomeEnabled={metronomeEnabled}
+                            onMetronomeChange={setMetronomeEnabled}
+                            onBpmChange={(bpm) => setEditor((current) => current && {
+                                ...current, song: { ...current.song, bpm },
+                            })}
                             onTrackAdd={addTrack}
                             onInstrumentChange={changeInstrument}
                             onBlockAdd={addBlock}

@@ -13,6 +13,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from main import app
+from songs import Song
 
 
 SONG = {
@@ -29,6 +30,26 @@ SONG = {
             ],
         },
         {"id": "piano", "name": "Piano", "instrument": "program:0", "blocks": []},
+    ],
+}
+
+GENERATED_SONG = {
+    "name": SONG["name"],
+    "bars": 4,
+    "tracks": [
+        {
+            **SONG["tracks"][0],
+            "blocks": [
+                {"id": "kick", "startStep": 0, "durationSteps": 2, "note": "C2", "velocity": 94},
+                {"id": "snare", "startStep": 8, "durationSteps": 2, "note": "D2", "velocity": None},
+            ],
+        },
+        {
+            **SONG["tracks"][1],
+            "blocks": [
+                {"id": "piano-g4", "startStep": 8, "durationSteps": 4, "note": "G4", "velocity": None},
+            ],
+        },
     ],
 }
 
@@ -90,31 +111,72 @@ class SongApiTest(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json(), {"id": song_id, **SONG})
 
+    def test_tempo_survives_update_and_ai_edit(self):
+        song_with_tempo = {**SONG, "bpm": 96.5}
+        with TestClient(app) as client:
+            response = client.post("/api/songs", json=song_with_tempo)
+            self.assertEqual(response.status_code, 201, response.text)
+            song_id = response.json()["id"]
+            path = f"/api/songs/{song_id}"
+
+            response = client.put(path, json={**song_with_tempo, "bpm": 72})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(client.get(path).json()["bpm"], 72)
+
+            with patch("song_routes.edit_song", return_value=Song.model_validate(SONG)) as edit:
+                response = client.post(f"{path}/edit", json={"prompt": "Change the melody"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(edit.call_args.args[1].bpm, 72)
+            self.assertEqual(client.get(path).json()["bpm"], 72)
+
     def test_generation_saves_a_playable_song_with_its_prompt(self):
-        generated = {**SONG, "name": "Happy Loop"}
+        generated = {**GENERATED_SONG, "name": "Happy Loop"}
         openai_response = Mock()
         openai_response.json.return_value = {
             "status": "completed",
             "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(generated)}]}],
         }
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch("httpx.post", return_value=openai_response):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch("httpx.post", return_value=openai_response) as post:
             with TestClient(app) as client:
-                response = client.post("/api/songs/generate", json={"prompt": "  create a happy song  "})
+                prompt = "  create a fast, happy song  "
+                response = client.post("/api/songs/generate", json={"prompt": prompt, "bpm": 80})
                 self.assertEqual(response.status_code, 201, response.text)
                 saved = response.json()
-                self.assertEqual(saved, {"id": saved["id"], **generated, "generationPrompt": "  create a happy song  "})
+                self.assertEqual(saved["name"], "Happy Loop")
+                self.assertEqual(saved["generationPrompt"], prompt)
+                self.assertEqual(saved["bpm"], 80)
+                self.assertEqual(saved["loopSeconds"], 12)
+                self.assertEqual(saved["tracks"][0]["blocks"][1]["start"], 1.5)
+                self.assertEqual(saved["tracks"][1]["blocks"][0]["start"], 1.5)
+                self.assertEqual(saved["tracks"][1]["blocks"][0]["duration"], 0.75)
+                self.assertIn("80 BPM", post.call_args.kwargs["json"]["instructions"])
                 self.assertEqual(client.get(f"/api/songs/{saved['id']}").json(), saved)
                 self.assertEqual(client.get("/api/songs").json()[0]["id"], saved["id"])
+
+    def test_ollama_generation_uses_prompt_tempo_and_shared_grid(self):
+        with patch("ollama_song_generation.ollama.Client") as create_client, TestClient(app) as client:
+            chat = create_client.return_value.chat
+            chat.return_value.message.content = json.dumps(GENERATED_SONG)
+            for prompt, bpm in (("slow piano", 80), ("fast piano", 150), ("slow piano at 92.5 BPM", 92.5), ("play piano", 120)):
+                with self.subTest(prompt=prompt):
+                    response = client.post("/api/songs/generate/ollama", json={"prompt": prompt})
+                    self.assertEqual(response.status_code, 201, response.text)
+                    song = response.json()
+                    self.assertEqual(song["bpm"], bpm)
+                    self.assertAlmostEqual(song["tracks"][0]["blocks"][1]["start"], 2 * 60 / bpm)
+                    self.assertAlmostEqual(song["tracks"][1]["blocks"][0]["start"], 2 * 60 / bpm)
+                    self.assertIn(f"{bpm:g} BPM", chat.call_args.kwargs["messages"][0]["content"])
+                    self.assertIn("bars", chat.call_args.kwargs["format"]["properties"])
 
     def test_generation_constrains_drum_hit_notes_to_midi_pitches(self):
         def openai_response_for_schema(*args, **kwargs):
             note_schema = kwargs["json"]["text"]["format"]["schema"]["properties"]["tracks"]["items"]["properties"]["blocks"]["items"]["properties"]["note"]
             note = "C2" if "C2" in note_schema.get("enum", []) and "drum:36" not in note_schema["enum"] else "drum:36"
             generated = {
-                **SONG,
+                **GENERATED_SONG,
                 "tracks": [{
-                    **SONG["tracks"][0],
-                    "blocks": [{**SONG["tracks"][0]["blocks"][0], "note": note}],
+                    **GENERATED_SONG["tracks"][0],
+                    "blocks": [{**GENERATED_SONG["tracks"][0]["blocks"][0], "note": note}],
                 }],
             }
             response = Mock()
@@ -134,20 +196,28 @@ class SongApiTest(unittest.TestCase):
         openai_response = Mock()
         openai_response.json.return_value = {
             "status": "completed",
-            "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(SONG)}]}],
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(GENERATED_SONG)}]}],
         }
         with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch("httpx.post", return_value=openai_response):
             with TestClient(app) as client:
                 saved = client.post("/api/songs/generate", json={"prompt": "an evening song"}).json()
-                edited = {**SONG, "name": "Edited"}
+                edited = {**SONG, "name": "Edited", "bpm": saved["bpm"]}
                 response = client.put(f"/api/songs/{saved['id']}", json=edited)
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json(), {"id": saved["id"], **edited, "generationPrompt": "an evening song"})
                 self.assertEqual(client.get(f"/api/songs/{saved['id']}").json(), response.json())
 
     def test_generation_failures_save_nothing(self):
-        invalid = {**SONG, "tracks": [{**SONG["tracks"][0], "instrument": "program:128"}]}
-        for output in (invalid, {**SONG, "loopSeconds": 20}, {**SONG, "tracks": []}):
+        invalid = {**GENERATED_SONG, "tracks": [{**GENERATED_SONG["tracks"][0], "instrument": "program:128"}]}
+        off_grid = {**GENERATED_SONG, "tracks": [{
+            **GENERATED_SONG["tracks"][0],
+            "blocks": [{**GENERATED_SONG["tracks"][0]["blocks"][0], "startStep": 0.5}],
+        }]}
+        out_of_loop = {**GENERATED_SONG, "bars": 1, "tracks": [{
+            **GENERATED_SONG["tracks"][0],
+            "blocks": [{**GENERATED_SONG["tracks"][0]["blocks"][0], "startStep": 15}],
+        }]}
+        for output in (invalid, {**GENERATED_SONG, "bars": 5}, {**GENERATED_SONG, "tracks": []}, off_grid, out_of_loop):
             with self.subTest(output=output):
                 openai_response = Mock()
                 openai_response.json.return_value = {
@@ -167,6 +237,8 @@ class SongApiTest(unittest.TestCase):
                 for prompt in ("", "   ", 42):
                     with self.subTest(prompt=prompt):
                         self.assertEqual(client.post("/api/songs/generate", json={"prompt": prompt}).status_code, 422)
+                for bpm in (0, 1001, "90"):
+                    self.assertEqual(client.post("/api/songs/generate", json={"prompt": "happy", "bpm": bpm}).status_code, 422)
                 self.assertEqual(client.post("/api/songs/generate", json={"prompt": "happy"}).status_code, 503)
                 self.assertEqual(client.get("/api/songs").json(), [])
                 post.assert_not_called()
