@@ -173,17 +173,28 @@ def edit_song(prompt: str, existing_song: Song) -> Song:
         if not audio_tracks:
             return edited
         occupied = {track.id for track in audio_tracks}
+        proposed_ids = {track.id for track in edited.tracks}
         note_tracks = []
         for track in edited.tracks:
             if track.id in occupied:
                 original_id = track.id
                 suffix = 1
-                while f"{original_id}-{suffix}" in occupied:
+                while f"{original_id}-{suffix}" in occupied or f"{original_id}-{suffix}" in proposed_ids:
                     suffix += 1
                 track = track.model_copy(update={"id": f"{original_id}-{suffix}"})
             occupied.add(track.id)
             note_tracks.append(track)
         min_loop = max((clip.start for track in audio_tracks for clip in track.clips), default=0)
-        return Song(name=edited.name, loopSeconds=max(edited.loopSeconds, min_loop + 0.001), tracks=[*note_tracks, *audio_tracks])
+        remaining_notes = iter(note_tracks)
+        ordered_tracks = []
+        for original in existing_song.tracks:
+            if isinstance(original, AudioTrack):
+                ordered_tracks.append(original)
+            else:
+                next_note = next(remaining_notes, None)
+                if next_note is not None:
+                    ordered_tracks.append(next_note)
+        ordered_tracks.extend(remaining_notes)
+        return Song(name=edited.name, loopSeconds=max(edited.loopSeconds, min_loop + 0.001), tracks=ordered_tracks)
     except (httpx.HTTPError, ValueError, ValidationError, KeyError, StopIteration, TypeError, IndexError):
         raise HTTPException(status_code=502, detail="Song editing failed") from None

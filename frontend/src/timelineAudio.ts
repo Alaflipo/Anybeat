@@ -71,13 +71,14 @@ export function createTimelineAudio(tracks: readonly TimelineTrack[], loopSecond
         async start() {
             // Resume on the Play gesture, then load the files before starting the shared clock.
             const audio = context ??= new AudioContext();
+            const resumed = audio.resume();
             const noteTracks = tracks.filter((track): track is SoundTrack => !isAudioTrack(track));
             const clipTracks = tracks.filter(isAudioTrack);
             const assetIds = [...new Set(clipTracks.flatMap((track) => track.clips.map((clip) => clip.assetId)))];
             const buffers = new Map<string, AudioBuffer>();
+            await resumed;
             const loaded = await Promise.all(assetIds.map(async (id) => [id, await loadAudio(id, audio)] as const));
             for (const [id, buffer] of loaded) buffers.set(id, buffer);
-            await audio.resume();
             if (stopped) return;
 
             let player: WorkletSynthesizer | undefined;
