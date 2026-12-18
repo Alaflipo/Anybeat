@@ -4,6 +4,10 @@ Anybeat is a browser-based music timeline built for DBM180, a course project exp
 
 Upload an MP3, WAV, or Ogg file (up to 25 MB) to save it in the shared audio library and add a clip to the open Song. You can also add another clip from a saved asset, drag clips along the timeline, remove them, and preview the selected asset. Audio clips join the mix and individual track playback; save the Song to keep its clip placements. Audio assets persist even if you discard Song changes.
 
+Open `/overview` to build a temporary Mix from saved Songs and Audio assets. Each placement has its own lane, volume, and mute control. The Mix plays once from start to finish, and its arrangement remains while you move between pages in the same tab. Refreshing or closing the tab clears it; the Mix is not saved to the backend.
+
+With at least two saved Songs on the Mix, use **Combine Songs** to create and save a new Song through OpenAI. The backend loads the latest versions of the placed Songs, sends their note tracks and start times to OpenAI, and keeps audio clips at their arranged positions. The saved result can be played below the Mix for comparison and appears in the Song library. Uploaded recording bytes are not sent to OpenAI.
+
 ## Run locally
 
 With Docker Compose installed, run this from the project root.
@@ -58,6 +62,12 @@ Upload a JPEG, PNG, GIF, or WebP image to the backend. The endpoint asks the Ope
 curl -X POST http://localhost:8000/api/songs/generate/from-image \
   -F "image=@./picture.jpg"
 ```
+
+## Generate a Song from audio
+
+Select a recording in the Audio library and choose **Generate Song**. Anybeat identifies recognizable sounds and plans instruments, timing, pitch, and dynamics before composing. When generation finishes, the Song library contains an editable instrumental interpretation with the same duration as the recording. The saved Song has no link to the recording.
+
+The backend sends audio to OpenAI using `OPENAI_API_KEY` and an audio-capable Responses API model (`gpt-6.3-astra` by default, configurable with `OPENAI_AUDIO_MODEL`). The Docker backend includes FFmpeg to process long recordings in sections. Install FFmpeg on the backend host if you run outside Docker.
 
 ## Populate the database with some demo songs: 
 

@@ -130,6 +130,111 @@ class SongApiTest(unittest.TestCase):
                 self.assertEqual(response.status_code, 201, response.text)
                 self.assertEqual(response.json()["tracks"][0]["blocks"][0]["note"], "C2")
 
+    def test_mix_generation_uses_saved_song_positions_and_preserves_audio(self):
+        response = Mock()
+        response.json.return_value = {
+            "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps({
+                "name": "Combined Evening", "loopSeconds": 8,
+                "tracks": [
+                    {**SONG["tracks"][0], "id": "source-0-drums"},
+                    {"id": "source-1-lead", "name": "Lead", "instrument": "program:0", "blocks": [
+                        {"id": "note", "start": 4, "duration": 1, "note": "C4", "velocity": None},
+                    ]},
+                ],
+            })}]}],
+        }
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch("httpx.post", return_value=response) as post:
+            with TestClient(app) as client:
+                with sqlite3.connect(self.db_path) as connection:
+                    connection.execute(
+                        "INSERT INTO audio_assets VALUES (?, ?, ?, ?, ?)",
+                        ("sample", "Sample.wav", "audio/wav", 1.5, "now"),
+                    )
+                first = client.post("/api/songs", json=SONG).json()
+                second_song = {"name": "Second", "loopSeconds": 4, "tracks": [
+                    {"id": "lead", "name": "Lead", "instrument": "program:0", "blocks": [
+                        {"id": "note", "start": 0, "duration": 1, "note": "C4"},
+                    ]},
+                    {"kind": "audio", "id": "audio", "name": "Recording", "clips": [
+                        {"id": "clip", "assetId": "sample", "start": 1, "duration": 1},
+                    ]},
+                ]}
+                second = client.post("/api/songs", json=second_song).json()
+                generated = client.post("/api/songs/generate/from-mix", json={"placements": [
+                    {"kind": "song", "sourceId": first["id"], "start": 0},
+                    {"kind": "song", "sourceId": second["id"], "start": 4},
+                    {"kind": "audio", "sourceId": "sample", "start": 2},
+                ]})
+                self.assertEqual(generated.status_code, 201, generated.text)
+                saved = generated.json()
+                self.assertEqual(saved["name"], "Combined Evening")
+                self.assertEqual(saved["loopSeconds"], 8)
+                self.assertEqual(client.get(f"/api/songs/{saved['id']}").json(), saved)
+                audio = [track for track in saved["tracks"] if track.get("kind") == "audio"]
+                self.assertEqual([(clip["assetId"], clip["start"], clip["duration"])
+                                  for track in audio for clip in track["clips"]],
+                                 [("sample", 5, 1), ("sample", 2, 1.5)])
+                self.assertEqual(client.get(f"/api/songs/{first['id']}").json(), first)
+                self.assertEqual(client.get(f"/api/songs/{second['id']}").json(), second)
+                sent = json.loads(post.call_args.kwargs["json"]["input"])
+                self.assertEqual([item["start"] for item in sent["placements"]], [0, 4, 2])
+                self.assertEqual(sent["placements"][1]["sourceLabel"], "source-1")
+                self.assertEqual(sent["placements"][1]["noteTracks"][0]["blocks"][0]["note"], "C4")
+
+    def test_mix_generation_rejects_a_song_introduced_before_its_placement(self):
+        premature = {"name": "Early", "loopSeconds": 12, "tracks": [
+            {**SONG["tracks"][0], "id": "source-0-drums"},
+            {"id": "source-1-lead", "name": "Lead", "instrument": "program:0", "blocks": [
+                {"id": "early", "start": 0, "duration": 1, "note": "C4", "velocity": None},
+            ]},
+        ]}
+        response = Mock()
+        response.json.return_value = {"status": "completed", "output": [{"type": "message", "content": [
+            {"type": "output_text", "text": json.dumps(premature)},
+        ]}]}
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch("httpx.post", return_value=response):
+            with TestClient(app) as client:
+                first = client.post("/api/songs", json=SONG).json()
+                second = client.post("/api/songs", json={**SONG, "name": "Later"}).json()
+                result = client.post("/api/songs/generate/from-mix", json={"placements": [
+                    {"kind": "song", "sourceId": first["id"], "start": 0},
+                    {"kind": "song", "sourceId": second["id"], "start": 4},
+                ]})
+                self.assertEqual(result.status_code, 502, result.text)
+                self.assertEqual(len(client.get("/api/songs").json()), 2)
+
+    def test_mix_generation_rejects_bad_sources_and_unusable_output_without_saving(self):
+        bad_response = Mock()
+        bad_response.json.return_value = {
+            "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps({
+                "name": "Too short", "loopSeconds": 4, "tracks": [SONG["tracks"][0]],
+            })}]}],
+        }
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch("httpx.post", return_value=bad_response) as post:
+            with TestClient(app) as client:
+                first = client.post("/api/songs", json=SONG).json()
+                second = client.post("/api/songs", json=SONG).json()
+                placements = [
+                    {"kind": "song", "sourceId": first["id"], "start": 0},
+                    {"kind": "song", "sourceId": second["id"], "start": 0},
+                ]
+                self.assertEqual(client.post("/api/songs/generate/from-mix", json={
+                    "placements": placements[:1],
+                }).status_code, 422)
+                self.assertEqual(client.post("/api/songs/generate/from-mix", json={
+                    "placements": [placements[0], {**placements[1], "sourceId": "missing"}],
+                }).status_code, 404)
+                self.assertEqual(client.post("/api/songs/generate/from-mix", json={
+                    "placements": [placements[0], {**placements[1], "start": 59}],
+                }).status_code, 422)
+                self.assertEqual(client.post("/api/songs/generate/from-mix", json={
+                    "placements": placements,
+                }).status_code, 502)
+                self.assertEqual(len(client.get("/api/songs").json()), 2)
+                post.assert_called_once()
+
     def test_editing_generated_song_keeps_original_prompt(self):
         openai_response = Mock()
         openai_response.json.return_value = {

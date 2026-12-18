@@ -3,14 +3,16 @@ import {
     MenuItem, Stack, TextField, Typography,
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 import SoundTimeline from "./SoundTimeline";
+import AudioRecorder from "./AudioRecorder";
 import { isAudioTrack } from "./song";
 import type { AudioTrack, SoundBlock, SoundTrack, TimelineTrack } from "./SoundTimeline";
 import { audioDuration, audioUrl, listAudioAssets, uploadAudio } from "./audioApi";
 import type { AudioAsset } from "./audioApi";
 import type { Song } from "./song";
 import { importMidi } from "./importMidi";
-import { editSong, generateSong, generateSongFromImage, listSongs, loadSong, saveSong } from "./songApi";
+import { editSong, generateSong, generateSongFromAudio, generateSongFromImage, listSongs, loadSong, saveSong } from "./songApi";
 import type { GenerationProvider, ImageSongResult, SavedSong, SongSummary } from "./songApi";
 
 type OperationStatus = { kind: "pending" | "success" | "error"; message: string };
@@ -363,16 +365,35 @@ export default function App() {
         }
     }
 
-    async function handleAudioUpload(file: File) {
-        setAudioStatus({ kind: "pending", message: `Uploading “${file.name}”…` });
+    async function handleAudioUpload(file: File, recording = false): Promise<boolean> {
+        setAudioStatus({
+            kind: "pending",
+            message: recording ? "Saving recording…" : `Uploading “${file.name}”…`,
+        });
         try {
             const asset = await uploadAudio(file);
             setAudioAssets((current) => [asset, ...current]);
             setSelectedAudioId(asset.id);
             if (asset.duration !== null) addAudioClip(asset, asset.duration);
-            setAudioStatus({ kind: "success", message: `Uploaded “${asset.name}”.` });
+            setAudioStatus({ kind: "success", message: `${recording ? "Saved" : "Uploaded"} “${asset.name}”.` });
+            return true;
         } catch (cause) {
             setAudioStatus({ kind: "error", message: cause instanceof Error ? cause.message : "Could not upload audio." });
+            return false;
+        }
+    }
+
+    async function generateFromAudio(assetId: string) {
+        setAudioStatus({ kind: "pending", message: "Generating and saving your Song…" });
+        try {
+            const generated = await generateSongFromAudio(assetId);
+            addSongToLibrary({ id: generated.id, name: generated.name });
+            setAudioStatus({ kind: "success", message: `Saved “${generated.name}” to the Song library.` });
+        } catch (cause) {
+            setAudioStatus({
+                kind: "error",
+                message: cause instanceof Error ? cause.message : "Could not generate a Song from this audio.",
+            });
         }
     }
 
@@ -397,6 +418,7 @@ export default function App() {
                 <Typography variant="h4" component="h2" sx={{ mb: 2 }}>
                     Music timeline experiment
                 </Typography>
+                <Button component={Link} to="/overview" sx={{ mb: 2 }}>Overview Mix</Button>
                 <Stack direction="row" useFlexGap spacing={2} sx={{ flexWrap: "wrap", alignItems: "center", mb: 2 }}>
                     <TextField
                         select
@@ -454,6 +476,10 @@ export default function App() {
                             if (file) void handleAudioUpload(file);
                         }}
                     />
+                    <AudioRecorder
+                        disabled={replacementBusy || audioStatus?.kind === "pending"}
+                        onSave={(file) => handleAudioUpload(file, true)}
+                    />
                     <TextField
                         select
                         size="small"
@@ -471,6 +497,10 @@ export default function App() {
                             if (asset) void addFromLibrary(asset);
                         }}
                     >Add clip</Button>
+                    <Button
+                        disabled={!selectedAudioId || audioStatus?.kind === "pending"}
+                        onClick={() => void generateFromAudio(selectedAudioId)}
+                    >Generate Song</Button>
                     {selectedAudioId && <audio key={selectedAudioId} controls preload="metadata"
                         src={audioUrl(selectedAudioId)} aria-label="Audio preview" />}
                     <Typography variant="caption" color="text.secondary">MP3, WAV or Ogg · up to 25 MB</Typography>

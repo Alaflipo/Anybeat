@@ -8,6 +8,14 @@ Anybeat uses a looping timeline to arrange and play music.
 
 A looping timeline with a shared duration and one or more tracks.
 
+**Mix**
+
+A temporary, finite timeline that combines placements of saved Songs and Audio assets for playback.
+
+**Mix clip**
+
+One placement of a saved Song or Audio asset on a Mix, with its own start time.
+
 **Generation prompt**
 
 The original text instruction used to generate a Song. It remains the Song's provenance after later edits.
@@ -36,6 +44,10 @@ _Avoid_: Sound file, uploaded sound
 
 The placement of an Audio asset on a Song's timeline.
 _Avoid_: MP3 block
+
+**Instrumental interpretation**
+
+A Song generated from an Audio asset that uses instruments to represent the recording's recognizable sounds over its full duration.
 
 **Playhead**
 
