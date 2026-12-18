@@ -65,7 +65,7 @@ curl -X POST http://localhost:8000/api/songs/generate/from-image \
 
 ## Generate a Song from audio
 
-Select a recording in the Audio library and choose **Generate Song**. When generation finishes, the Song library contains an editable instrumental interpretation with the same duration as the recording. The saved Song has no link to the recording.
+Select a recording in the Audio library and choose **Generate Song**. Anybeat identifies recognizable sounds and plans instruments, timing, pitch, and dynamics before composing. When generation finishes, the Song library contains an editable instrumental interpretation with the same duration as the recording. The saved Song has no link to the recording.
 
 The backend sends audio to OpenAI using `OPENAI_API_KEY` and an audio-capable Responses API model (`gpt-6.3-astra` by default, configurable with `OPENAI_AUDIO_MODEL`). The Docker backend includes FFmpeg to process long recordings in sections. Install FFmpeg on the backend host if you run outside Docker.
 

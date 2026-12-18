@@ -5,6 +5,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import SoundTimeline from "./SoundTimeline";
+import AudioRecorder from "./AudioRecorder";
 import { isAudioTrack } from "./song";
 import type { AudioTrack, SoundBlock, SoundTrack, TimelineTrack } from "./SoundTimeline";
 import { audioDuration, audioUrl, listAudioAssets, uploadAudio } from "./audioApi";
@@ -364,16 +365,21 @@ export default function App() {
         }
     }
 
-    async function handleAudioUpload(file: File) {
-        setAudioStatus({ kind: "pending", message: `Uploading “${file.name}”…` });
+    async function handleAudioUpload(file: File, recording = false): Promise<boolean> {
+        setAudioStatus({
+            kind: "pending",
+            message: recording ? "Saving recording…" : `Uploading “${file.name}”…`,
+        });
         try {
             const asset = await uploadAudio(file);
             setAudioAssets((current) => [asset, ...current]);
             setSelectedAudioId(asset.id);
             if (asset.duration !== null) addAudioClip(asset, asset.duration);
-            setAudioStatus({ kind: "success", message: `Uploaded “${asset.name}”.` });
+            setAudioStatus({ kind: "success", message: `${recording ? "Saved" : "Uploaded"} “${asset.name}”.` });
+            return true;
         } catch (cause) {
             setAudioStatus({ kind: "error", message: cause instanceof Error ? cause.message : "Could not upload audio." });
+            return false;
         }
     }
 
@@ -469,6 +475,10 @@ export default function App() {
                             event.target.value = "";
                             if (file) void handleAudioUpload(file);
                         }}
+                    />
+                    <AudioRecorder
+                        disabled={replacementBusy || audioStatus?.kind === "pending"}
+                        onSave={(file) => handleAudioUpload(file, true)}
                     />
                     <TextField
                         select
