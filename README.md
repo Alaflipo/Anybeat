@@ -6,6 +6,8 @@ Upload an MP3, WAV, or Ogg file (up to 25 MB) to save it in the shared audio lib
 
 Open `/overview` to build a temporary Mix from saved Songs and Audio assets. Each placement has its own lane, volume, and mute control. The Mix plays once from start to finish, and its arrangement remains while you move between pages in the same tab. Refreshing or closing the tab clears it; the Mix is not saved to the backend.
 
+With at least two saved Songs on the Mix, use **Combine Songs** to create and save a new Song through OpenAI. The backend loads the latest versions of the placed Songs, sends their note tracks and start times to OpenAI, and keeps audio clips at their arranged positions. The saved result can be played below the Mix for comparison and appears in the Song library. Uploaded recording bytes are not sent to OpenAI.
+
 ## Run locally
 
 With Docker Compose installed, run this from the project root.

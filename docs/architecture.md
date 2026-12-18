@@ -57,7 +57,7 @@ flowchart LR
 - **Play:** Playback runs entirely in the browser. The timeline schedules note events through SpessaSynth's AudioWorklet and loads the General MIDI SoundFont.
 - **Upload audio:** The backend validates MP3, WAV, and Ogg uploads up to 25 MB, saves each reusable Audio asset in the persistent volume, and lists and serves assets through `/api/audio`. Songs store clip references to asset IDs in SQLite.
 - **Play audio clips:** The browser decodes audio assets and schedules clips on the same AudioContext clock as note tracks. Clips stop at the Song loop boundary and start again on the next loop. AI edits preserve Audio tracks.
-- **Overview Mix:** The browser loads saved Songs and Audio assets and arranges them in a temporary Mix. A separate playback engine schedules each Song for one loop and each Audio asset once on a shared clock, with a gain control per Mix clip. The Mix stays in memory across page navigation and makes no backend write requests.
+- **Overview Mix:** The browser loads saved Songs and Audio assets and arranges them in a temporary Mix. A separate playback engine schedules each Song for one loop and each Audio asset once on a shared clock, with a gain control per Mix clip. Mix editing stays in memory across page navigation. The generation action sends source IDs and start times to the backend, which loads the saved Songs, asks OpenAI to arrange their note parts, preserves audio clips, and saves a new Song.
 
 ## Source map
 
@@ -68,6 +68,7 @@ flowchart LR
 - [Audio asset routes](../backend/audio_routes.py)
 - [Overview Mix](../frontend/src/OverviewPage.tsx)
 - [Mix playback](../frontend/src/mixAudio.ts)
+- [Mix Song generation](../backend/mix_song_generation.py)
 - [FastAPI app and startup](../backend/main.py)
 - [Song routes, validation, and persistence](../backend/songs.py)
 - [Container and volume wiring](../compose.yaml)

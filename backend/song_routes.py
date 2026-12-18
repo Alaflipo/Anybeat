@@ -4,6 +4,7 @@ from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
 from ollama_song_generation import generate_song_with_ollama
+from mix_song_generation import MixGenerationRequest, generate_mix_song
 from openai_song_generation import edit_song, generate_song, interpret_image
 from songs import (
     GenerationRequest,
@@ -68,6 +69,12 @@ def generate_and_save_song(data: GenerationRequest, request: Request) -> SavedSo
 def generate_and_save_song_with_ollama(data: GenerationRequest, request: Request) -> SavedSong:
     song = generate_song_with_ollama(data.prompt)
     return save_song(song, request.app.state.song_db_path, data.prompt)
+
+
+@router.post("/generate/from-mix", status_code=201, response_model_exclude_none=True)
+def generate_and_save_from_mix(data: MixGenerationRequest, request: Request) -> SavedSong:
+    song = generate_mix_song(data, request.app.state.song_db_path)
+    return save_song(song, request.app.state.song_db_path)
 
 
 @router.post("/{song_id}/edit", response_model_exclude_none=True)

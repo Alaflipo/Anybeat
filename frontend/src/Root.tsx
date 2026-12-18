@@ -3,13 +3,16 @@ import { BrowserRouter, Route, Routes } from "react-router";
 import App from "./App";
 import OverviewPage from "./OverviewPage";
 import type { MixClip } from "./mix";
+import type { SavedSong } from "./songApi";
 
 export default function Root() {
     const [mixClips, setMixClips] = useState<readonly MixClip[]>([]);
+    const [generatedSong, setGeneratedSong] = useState<SavedSong | null>(null);
     return <BrowserRouter>
         <Routes>
             <Route path="/" element={<App />} />
-            <Route path="/overview" element={<OverviewPage clips={mixClips} setClips={setMixClips} />} />
+            <Route path="/overview" element={<OverviewPage clips={mixClips} setClips={setMixClips}
+                generatedSong={generatedSong} setGeneratedSong={setGeneratedSong} />} />
         </Routes>
     </BrowserRouter>;
 }

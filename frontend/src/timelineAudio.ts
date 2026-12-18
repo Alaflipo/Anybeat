@@ -139,7 +139,7 @@ export function createTimelineAudio(tracks: readonly TimelineTrack[], loopSecond
                 for (const entry of clips) {
                     const { clip, buffer } = entry;
                     if (!buffer) continue;
-                    const playableDuration = Math.min(buffer.duration, loopSeconds - clip.start);
+                    const playableDuration = Math.min(buffer.duration, clip.duration, loopSeconds - clip.start);
                     while (true) {
                         const sourceOffset = entry.cycle === 0 ? Math.max(0, offsetSeconds - clip.start) : 0;
                         const time = startedAt + entry.cycle * loopSeconds + clip.start + sourceOffset;

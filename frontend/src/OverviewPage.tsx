@@ -14,11 +14,15 @@ import { createMixAudio } from "./mixAudio";
 import { mixDuration, sourceDuration } from "./mix";
 import type { MixClip, MixSource } from "./mix";
 import { listSongs, loadSong } from "./songApi";
-import type { SongSummary } from "./songApi";
+import { generateSongFromMix } from "./songApi";
+import type { SavedSong, SongSummary } from "./songApi";
+import GeneratedSongPreview from "./GeneratedSongPreview";
 
 type OverviewProps = {
     clips: readonly MixClip[];
     setClips: Dispatch<SetStateAction<readonly MixClip[]>>;
+    generatedSong: SavedSong | null;
+    setGeneratedSong: Dispatch<SetStateAction<SavedSong | null>>;
 };
 
 type PlaybackStatus = "stopped" | "starting" | "playing" | "paused";
@@ -110,13 +114,14 @@ function MixClipRow({ clip, seconds, playhead, disabled, onMove, onRemove, onVol
     </Stack>;
 }
 
-export default function OverviewPage({ clips, setClips }: OverviewProps) {
+export default function OverviewPage({ clips, setClips, generatedSong, setGeneratedSong }: OverviewProps) {
     const [songs, setSongs] = useState<SongSummary[]>([]);
     const [assets, setAssets] = useState<AudioAsset[]>([]);
     const [selectedSong, setSelectedSong] = useState("");
     const [selectedAsset, setSelectedAsset] = useState("");
     const [loading, setLoading] = useState(true);
     const [adding, setAdding] = useState(false);
+    const [generating, setGenerating] = useState(false);
     const [error, setError] = useState("");
     const [status, setStatus] = useState<PlaybackStatus>("stopped");
     const [playhead, setPlayhead] = useState(0);
@@ -126,6 +131,8 @@ export default function OverviewPage({ clips, setClips }: OverviewProps) {
     const session = useRef(0);
     const duration = mixDuration(clips);
     const seconds = duration > 0 ? duration : 8;
+    const canCombine = clips.filter((clip) => clip.source.kind === "song").length >= 2 &&
+        clips.length <= 8 && duration <= 60;
     const [initialSongIds] = useState(() => clips.filter((clip) => clip.source.kind === "song")
         .map((clip) => ({ clipId: clip.id, songId: clip.source.id })));
 
@@ -207,7 +214,7 @@ export default function OverviewPage({ clips, setClips }: OverviewProps) {
     }
 
     async function togglePlayback() {
-        if (status === "starting" || duration <= 0) return;
+        if (status === "starting" || generating || duration <= 0) return;
         if (status === "playing" && engine.current) {
             await engine.current.pause();
             cancelAnimationFrame(frame.current);
@@ -236,6 +243,7 @@ export default function OverviewPage({ clips, setClips }: OverviewProps) {
     }
 
     function seek(position: number) {
+        if (generating) return;
         const target = Math.min(duration, Math.max(0, position));
         const wasPlaying = status === "playing";
         stopEngine();
@@ -245,7 +253,7 @@ export default function OverviewPage({ clips, setClips }: OverviewProps) {
     }
 
     async function addSource(kind: "song" | "audio") {
-        if (adding || loading || status === "starting") return;
+        if (adding || generating || loading || status === "starting") return;
         pauseForEdit();
         setAdding(true);
         setError("");
@@ -296,6 +304,24 @@ export default function OverviewPage({ clips, setClips }: OverviewProps) {
         if (clip) engine.current?.setClipVolume({ ...clip, muted: !clip.muted });
     }
 
+    async function combineSongs() {
+        if (generating || adding || !canCombine) return;
+        pauseForEdit();
+        setGenerating(true);
+        setError("");
+        try {
+            const song = await generateSongFromMix(clips.map((clip) => ({
+                kind: clip.source.kind, sourceId: clip.source.id, start: clip.start,
+            })));
+            setGeneratedSong(song);
+            setSongs((current) => [{ id: song.id, name: song.name }, ...current]);
+        } catch (cause) {
+            setError(cause instanceof Error ? cause.message : "Could not combine the Mix.");
+        } finally {
+            setGenerating(false);
+        }
+    }
+
     const tickStep = Math.max(1, Math.ceil(seconds / 16));
     const ticks = Array.from({ length: Math.floor(seconds / tickStep) + 1 }, (_, index) => index * tickStep);
 
@@ -312,24 +338,24 @@ export default function OverviewPage({ clips, setClips }: OverviewProps) {
                 onChange={(event) => setSelectedSong(event.target.value)} sx={{ width: 240 }}>
                 {songs.map((song) => <MenuItem key={song.id} value={song.id}>{song.name}</MenuItem>)}
             </TextField>
-            <Button disabled={loading || adding || !selectedSong || status === "starting"}
+            <Button disabled={loading || adding || generating || !selectedSong || status === "starting"}
                 onClick={() => void addSource("song")}>Add Song</Button>
             <TextField select size="small" label="Audio asset" value={selectedAsset}
                 onChange={(event) => setSelectedAsset(event.target.value)} sx={{ width: 240 }}>
                 {assets.map((asset) => <MenuItem key={asset.id} value={asset.id}>{asset.name}</MenuItem>)}
             </TextField>
-            <Button disabled={loading || adding || !selectedAsset || status === "starting"}
+            <Button disabled={loading || adding || generating || !selectedAsset || status === "starting"}
                 onClick={() => void addSource("audio")}>Add Audio</Button>
         </Stack>
         {loading && <Typography role="status" sx={{ mb: 2 }}>Loading saved sources…</Typography>}
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
         <Stack direction="row" spacing={2} sx={{ alignItems: "center", mb: 2 }}>
-            <Button variant="contained" disabled={!duration || loading || adding || status === "starting"}
+            <Button variant="contained" disabled={!duration || loading || adding || generating || status === "starting"}
                 startIcon={status === "playing" ? <PauseIcon /> : <PlayArrowIcon />}
                 onClick={() => void togglePlayback()}>
                 {status === "playing" ? "Pause" : status === "starting" ? "Starting…" : "Play"}
             </Button>
-            <Button startIcon={<ReplayIcon />} disabled={status === "stopped" && playhead === 0}
+            <Button startIcon={<ReplayIcon />} disabled={generating || (status === "stopped" && playhead === 0)}
                 onClick={reset}>Reset</Button>
             <Typography variant="body2" color="text.secondary">{duration.toFixed(1)} s Mix</Typography>
         </Stack>
@@ -366,10 +392,28 @@ export default function OverviewPage({ clips, setClips }: OverviewProps) {
             <Typography color="text.secondary">Add a saved Song or Audio asset to start the Mix.</Typography>
         </Box> : <Stack spacing={2}>
             {clips.map((clip) => <MixClipRow key={clip.id} clip={clip} seconds={seconds}
-                playhead={playhead} disabled={status === "starting"}
+                playhead={playhead} disabled={status === "starting" || generating}
                 onMove={(start) => moveClip(clip.id, start)}
                 onRemove={() => removeClip(clip.id)} onVolume={(volume) => changeVolume(clip.id, volume)}
                 onMute={() => toggleMute(clip.id)} />)}
         </Stack>}
+        <Box sx={{ mt: 4, pt: 3, borderTop: 1, borderColor: "divider" }}>
+            <Typography component="h2" variant="h5" sx={{ mb: 1 }}>Combine into a new Song</Typography>
+            <Typography color="text.secondary" sx={{ mb: 2 }}>
+                OpenAI arranges the note parts from placed Songs around their timeline entrances.
+                Audio clips are copied at their placed times. OpenAI receives note data and audio clip
+                timing, not the recordings themselves. The source Songs stay unchanged.
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                Place at least two Songs. Generation supports up to eight clips and a 60 second Mix.
+            </Typography>
+            <Button variant="contained" disabled={generating || adding || loading ||
+                !canCombine}
+                onClick={() => void combineSongs()}>
+                {generating ? "Combining Songs…" : "Combine Songs"}
+            </Button>
+            {generating && <Typography role="status" sx={{ mt: 1 }}>Creating and saving a new Song…</Typography>}
+            {generatedSong && <GeneratedSongPreview key={generatedSong.id} song={generatedSong} />}
+        </Box>
     </Box>;
 }

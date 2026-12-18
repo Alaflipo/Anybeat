@@ -139,7 +139,7 @@ export function createMixAudio(clips: readonly MixClip[], offsetSeconds: number)
                     for (const item of track.clips) {
                         const buffer = buffers.get(item.assetId);
                         if (!buffer) continue;
-                        const duration = Math.min(buffer.duration, song.loopSeconds - item.start);
+                        const duration = Math.min(buffer.duration, item.duration, song.loopSeconds - item.start);
                         if (duration > 0) sampleEvents.push({ start: clip.start + item.start, duration, buffer, gain });
                     }
                 }
