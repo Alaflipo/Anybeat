@@ -4,6 +4,8 @@ Anybeat is a browser-based music timeline built for DBM180, a course project exp
 
 Upload an MP3, WAV, or Ogg file (up to 25 MB) to save it in the shared audio library and add a clip to the open Song. You can also add another clip from a saved asset, drag clips along the timeline, remove them, and preview the selected asset. Audio clips join the mix and individual track playback; save the Song to keep its clip placements. Audio assets persist even if you discard Song changes.
 
+Open `/overview` to build a temporary Mix from saved Songs and Audio assets. Each placement has its own lane, volume, and mute control. The Mix plays once from start to finish, and its arrangement remains while you move between pages in the same tab. Refreshing or closing the tab clears it; the Mix is not saved to the backend.
+
 ## Run locally
 
 With Docker Compose installed, run this from the project root.

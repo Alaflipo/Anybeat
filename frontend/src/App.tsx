@@ -3,6 +3,7 @@ import {
     MenuItem, Stack, TextField, Typography,
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 import SoundTimeline from "./SoundTimeline";
 import { isAudioTrack } from "./song";
 import type { AudioTrack, SoundBlock, SoundTrack, TimelineTrack } from "./SoundTimeline";
@@ -397,6 +398,7 @@ export default function App() {
                 <Typography variant="h4" component="h2" sx={{ mb: 2 }}>
                     Music timeline experiment
                 </Typography>
+                <Button component={Link} to="/overview" sx={{ mb: 2 }}>Overview Mix</Button>
                 <Stack direction="row" useFlexGap spacing={2} sx={{ flexWrap: "wrap", alignItems: "center", mb: 2 }}>
                     <TextField
                         select
