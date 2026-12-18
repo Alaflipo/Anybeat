@@ -21,8 +21,8 @@ import GeneratedSongPreview from "./GeneratedSongPreview";
 type OverviewProps = {
     clips: readonly MixClip[];
     setClips: Dispatch<SetStateAction<readonly MixClip[]>>;
-    generatedSong: SavedSong | null;
-    setGeneratedSong: Dispatch<SetStateAction<SavedSong | null>>;
+    generatedSong: { song: SavedSong; sourceSnapshot: string } | null;
+    setGeneratedSong: Dispatch<SetStateAction<{ song: SavedSong; sourceSnapshot: string } | null>>;
 };
 
 type PlaybackStatus = "stopped" | "starting" | "playing" | "paused";
@@ -313,7 +313,7 @@ export default function OverviewPage({ clips, setClips, generatedSong, setGenera
             const song = await generateSongFromMix(clips.map((clip) => ({
                 kind: clip.source.kind, sourceId: clip.source.id, start: clip.start,
             })));
-            setGeneratedSong(song);
+            setGeneratedSong({ song, sourceSnapshot: JSON.stringify(clips) });
             setSongs((current) => [{ id: song.id, name: song.name }, ...current]);
         } catch (cause) {
             setError(cause instanceof Error ? cause.message : "Could not combine the Mix.");
@@ -413,7 +413,13 @@ export default function OverviewPage({ clips, setClips, generatedSong, setGenera
                 {generating ? "Combining Songs…" : "Combine Songs"}
             </Button>
             {generating && <Typography role="status" sx={{ mt: 1 }}>Creating and saving a new Song…</Typography>}
-            {generatedSong && <GeneratedSongPreview key={generatedSong.id} song={generatedSong} />}
+            {generatedSong && <>
+                {generatedSong.sourceSnapshot !== JSON.stringify(clips) &&
+                    <Alert severity="info" sx={{ mt: 2 }}>
+                        This saved Song came from an earlier Mix arrangement. Combine again to compare the current Mix.
+                    </Alert>}
+                <GeneratedSongPreview key={generatedSong.song.id} song={generatedSong.song} />
+            </>}
         </Box>
     </Box>;
 }

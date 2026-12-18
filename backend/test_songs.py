@@ -136,7 +136,12 @@ class SongApiTest(unittest.TestCase):
             "status": "completed",
             "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps({
                 "name": "Combined Evening", "loopSeconds": 8,
-                "tracks": [{**SONG["tracks"][0], "blocks": SONG["tracks"][0]["blocks"]}],
+                "tracks": [
+                    {**SONG["tracks"][0], "id": "source-0-drums"},
+                    {"id": "source-1-lead", "name": "Lead", "instrument": "program:0", "blocks": [
+                        {"id": "note", "start": 4, "duration": 1, "note": "C4", "velocity": None},
+                    ]},
+                ],
             })}]}],
         }
         with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch("httpx.post", return_value=response) as post:
@@ -174,7 +179,30 @@ class SongApiTest(unittest.TestCase):
                 self.assertEqual(client.get(f"/api/songs/{second['id']}").json(), second)
                 sent = json.loads(post.call_args.kwargs["json"]["input"])
                 self.assertEqual([item["start"] for item in sent["placements"]], [0, 4, 2])
+                self.assertEqual(sent["placements"][1]["sourceLabel"], "source-1")
                 self.assertEqual(sent["placements"][1]["noteTracks"][0]["blocks"][0]["note"], "C4")
+
+    def test_mix_generation_rejects_a_song_introduced_before_its_placement(self):
+        premature = {"name": "Early", "loopSeconds": 12, "tracks": [
+            {**SONG["tracks"][0], "id": "source-0-drums"},
+            {"id": "source-1-lead", "name": "Lead", "instrument": "program:0", "blocks": [
+                {"id": "early", "start": 0, "duration": 1, "note": "C4", "velocity": None},
+            ]},
+        ]}
+        response = Mock()
+        response.json.return_value = {"status": "completed", "output": [{"type": "message", "content": [
+            {"type": "output_text", "text": json.dumps(premature)},
+        ]}]}
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch("httpx.post", return_value=response):
+            with TestClient(app) as client:
+                first = client.post("/api/songs", json=SONG).json()
+                second = client.post("/api/songs", json={**SONG, "name": "Later"}).json()
+                result = client.post("/api/songs/generate/from-mix", json={"placements": [
+                    {"kind": "song", "sourceId": first["id"], "start": 0},
+                    {"kind": "song", "sourceId": second["id"], "start": 4},
+                ]})
+                self.assertEqual(result.status_code, 502, result.text)
+                self.assertEqual(len(client.get("/api/songs").json()), 2)
 
     def test_mix_generation_rejects_bad_sources_and_unusable_output_without_saving(self):
         bad_response = Mock()

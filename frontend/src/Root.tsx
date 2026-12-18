@@ -7,7 +7,9 @@ import type { SavedSong } from "./songApi";
 
 export default function Root() {
     const [mixClips, setMixClips] = useState<readonly MixClip[]>([]);
-    const [generatedSong, setGeneratedSong] = useState<SavedSong | null>(null);
+    const [generatedSong, setGeneratedSong] = useState<{
+        song: SavedSong; sourceSnapshot: string;
+    } | null>(null);
     return <BrowserRouter>
         <Routes>
             <Route path="/" element={<App />} />

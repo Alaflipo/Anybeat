@@ -66,10 +66,10 @@ def load_sources(data: MixGenerationRequest, path: Path):
 
 def source_description(sources):
     result = []
-    for placement, source in sources:
+    for index, (placement, source) in enumerate(sources):
         if isinstance(source, Song):
             result.append({
-                "kind": "song", "name": source.name, "start": placement.start,
+                "kind": "song", "sourceLabel": f"source-{index}", "name": source.name, "start": placement.start,
                 "duration": source.loopSeconds,
                 "noteTracks": [{
                     "name": track.name, "instrument": track.instrument,
@@ -82,9 +82,30 @@ def source_description(sources):
                                 for track in source.tracks if isinstance(track, AudioTrack)],
             })
         else:
-            result.append({"kind": "audio", "name": source["name"], "start": placement.start,
+            result.append({"kind": "audio", "sourceLabel": f"source-{index}",
+                           "name": source["name"], "start": placement.start,
                            "duration": source["duration"]})
     return result
+
+
+def entrances_match_sources(composed: Song, sources) -> bool:
+    for index, (placement, source) in enumerate(sources):
+        if not isinstance(source, Song):
+            continue
+        source_notes = [block for track in source.tracks if not isinstance(track, AudioTrack)
+                        for block in track.blocks]
+        if not source_notes:
+            continue
+        prefix = f"source-{index}-"
+        tracks = [track for track in composed.tracks if not isinstance(track, AudioTrack)
+                  and track.id.startswith(prefix)]
+        notes = [block for track in tracks for block in track.blocks]
+        if not notes or any(block.start < placement.start - 0.01 for block in notes):
+            return False
+        expected_first = placement.start + min(block.start for block in source_notes)
+        if min(block.start for block in notes) > expected_first + 1:
+            return False
+    return True
 
 
 def preserved_audio_tracks(sources):
@@ -117,8 +138,12 @@ def generate_mix_song(data: MixGenerationRequest, path: Path) -> Song:
     instructions = (
         "Create one coherent Anybeat Song from the provided timeline arrangement. "
         "The start of each source is its intended entrance in the new Song. Keep recognizable melodies, "
-        "rhythms, instruments and motifs from the source Songs wherever possible; adjust timing, key, "
-        "tempo feel, accompaniment, and density only where needed for a musical result. "
+        "rhythms, instruments and motifs from the source Songs wherever possible; infer their BPM "
+        "and harmonic centers from the note timing and pitches, then adjust timing, key, accompaniment, "
+        "and density only where needed for a musical result. "
+        "Every source Song containing notes must have at least one output note track with an ID starting "
+        "with its sourceLabel followed by a hyphen, such as source-0-piano. These source tracks must "
+        "begin at or after their given entrance, close to the source Song's first note. "
         "Treat audio tracks and standalone Audio assets as fixed recordings already placed at their "
         "given times; they will be copied into the result by the server, so output note tracks only. "
         f"The exact loopSeconds must be {duration}. Use no more than 8 note tracks and 320 note blocks. "
@@ -152,7 +177,7 @@ def generate_mix_song(data: MixGenerationRequest, path: Path) -> Song:
         composed = Song.model_validate_json(content)
         if abs(composed.loopSeconds - duration) > 0.1 or len(composed.tracks) > 8 or sum(
             len(track.blocks) for track in composed.tracks if not isinstance(track, AudioTrack)
-        ) > 320 or not any(
+        ) > 320 or not entrances_match_sources(composed, sources) or not any(
             track.blocks for track in composed.tracks if not isinstance(track, AudioTrack)
         ) or any(isinstance(track, AudioTrack) for track in composed.tracks):
             raise ValueError("OpenAI returned an unusable arrangement")
