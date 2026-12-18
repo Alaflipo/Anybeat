@@ -45,6 +45,10 @@ _Avoid_: Sound file, uploaded sound
 The placement of an Audio asset on a Song's timeline.
 _Avoid_: MP3 block
 
+**Instrumental interpretation**
+
+A Song generated from an Audio asset that uses instruments to represent the recording's recognizable sounds over its full duration.
+
 **Playhead**
 
 The timeline marker for the current position in the loop.

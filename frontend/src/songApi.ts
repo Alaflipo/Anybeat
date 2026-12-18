@@ -14,10 +14,10 @@ export type ImageSongResult = {
     song: SavedSong;
 };
 
-async function request(path: string, options?: RequestInit, timeoutMs = 15_000) {
+async function request(path: string, options?: RequestInit, timeoutMs: number | null = 15_000) {
     const response = await fetch(`/api/songs${path}`, {
         ...options,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: timeoutMs === null ? undefined : AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
         let message = `Request failed (HTTP ${response.status}).`;
@@ -82,6 +82,15 @@ export async function generateSongFromImage(image: File): Promise<ImageSongResul
         method: "POST",
         body: form,
     }, 180_000);
+    return response.json();
+}
+
+export async function generateSongFromAudio(assetId: string): Promise<SavedSong> {
+    const response = await request("/generate/from-audio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assetId }),
+    }, null);
     return response.json();
 }
 

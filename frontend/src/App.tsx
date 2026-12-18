@@ -11,7 +11,7 @@ import { audioDuration, audioUrl, listAudioAssets, uploadAudio } from "./audioAp
 import type { AudioAsset } from "./audioApi";
 import type { Song } from "./song";
 import { importMidi } from "./importMidi";
-import { editSong, generateSong, generateSongFromImage, listSongs, loadSong, saveSong } from "./songApi";
+import { editSong, generateSong, generateSongFromAudio, generateSongFromImage, listSongs, loadSong, saveSong } from "./songApi";
 import type { GenerationProvider, ImageSongResult, SavedSong, SongSummary } from "./songApi";
 
 type OperationStatus = { kind: "pending" | "success" | "error"; message: string };
@@ -377,6 +377,20 @@ export default function App() {
         }
     }
 
+    async function generateFromAudio(assetId: string) {
+        setAudioStatus({ kind: "pending", message: "Generating and saving your Song…" });
+        try {
+            const generated = await generateSongFromAudio(assetId);
+            addSongToLibrary({ id: generated.id, name: generated.name });
+            setAudioStatus({ kind: "success", message: `Saved “${generated.name}” to the Song library.` });
+        } catch (cause) {
+            setAudioStatus({
+                kind: "error",
+                message: cause instanceof Error ? cause.message : "Could not generate a Song from this audio.",
+            });
+        }
+    }
+
     function moveClip(trackId: string, clipId: string, start: number) {
         editTracks((tracks) => tracks.map((track) =>
             track.id === trackId && isAudioTrack(track)
@@ -473,6 +487,10 @@ export default function App() {
                             if (asset) void addFromLibrary(asset);
                         }}
                     >Add clip</Button>
+                    <Button
+                        disabled={!selectedAudioId || audioStatus?.kind === "pending"}
+                        onClick={() => void generateFromAudio(selectedAudioId)}
+                    >Generate Song</Button>
                     {selectedAudioId && <audio key={selectedAudioId} controls preload="metadata"
                         src={audioUrl(selectedAudioId)} aria-label="Audio preview" />}
                     <Typography variant="caption" color="text.secondary">MP3, WAV or Ogg · up to 25 MB</Typography>
