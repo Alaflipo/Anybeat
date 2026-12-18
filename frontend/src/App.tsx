@@ -355,7 +355,7 @@ export default function App() {
     async function addFromLibrary(asset: AudioAsset) {
         setAudioStatus({ kind: "pending", message: `Adding “${asset.name}”…` });
         try {
-            const duration = await audioDuration(audioUrl(asset.id));
+            const duration = asset.duration ?? await audioDuration(audioUrl(asset.id));
             addAudioClip(asset, duration);
             setAudioStatus(null);
         } catch (cause) {
@@ -366,17 +366,10 @@ export default function App() {
     async function handleAudioUpload(file: File) {
         setAudioStatus({ kind: "pending", message: `Uploading “${file.name}”…` });
         try {
-            const objectUrl = URL.createObjectURL(file);
-            let duration: number;
-            try {
-                duration = await audioDuration(objectUrl);
-            } finally {
-                URL.revokeObjectURL(objectUrl);
-            }
             const asset = await uploadAudio(file);
             setAudioAssets((current) => [asset, ...current]);
             setSelectedAudioId(asset.id);
-            addAudioClip(asset, duration);
+            if (asset.duration !== null) addAudioClip(asset, asset.duration);
             setAudioStatus({ kind: "success", message: `Uploaded “${asset.name}”.` });
         } catch (cause) {
             setAudioStatus({ kind: "error", message: cause instanceof Error ? cause.message : "Could not upload audio." });
@@ -447,7 +440,7 @@ export default function App() {
                     />
                 </Stack>
                 <Stack direction="row" useFlexGap spacing={2} sx={{ alignItems: "center", flexWrap: "wrap", mb: 2 }}>
-                    <Button disabled={audioStatus?.kind === "pending"} onClick={() => audioInput.current?.click()}>
+                    <Button disabled={replacementBusy || audioStatus?.kind === "pending"} onClick={() => audioInput.current?.click()}>
                         Upload audio
                     </Button>
                     <input
@@ -472,7 +465,7 @@ export default function App() {
                         {audioAssets.map((asset) => <MenuItem key={asset.id} value={asset.id}>{asset.name}</MenuItem>)}
                     </TextField>
                     <Button
-                        disabled={!song || !selectedAudioId || audioStatus?.kind === "pending"}
+                        disabled={!song || !selectedAudioId || replacementBusy || audioStatus?.kind === "pending"}
                         onClick={() => {
                             const asset = audioAssets.find(({ id }) => id === selectedAudioId);
                             if (asset) void addFromLibrary(asset);

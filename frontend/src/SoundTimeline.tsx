@@ -478,7 +478,42 @@ export default function SoundTimeline({
                     }} />}
                 </Box>
 
-                {arrangedTracks.map(({ id, name, instrument, notes, laneCount }) => {
+                {tracks.map((track) => {
+                    if (isAudioTrack(track)) {
+                        const { notes: clips, laneCount } = layoutBlocks(track.clips, loopSeconds);
+                        const soloStatus = active?.trackId === track.id ? active.status : "stopped";
+                        const soloPlaying = soloStatus === "playing" || soloStatus === "pausing";
+                        const followsPlayhead = active !== null && (active.trackId === null || active.trackId === track.id);
+                        return <Stack component="section" key={track.id} spacing={1}>
+                            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                                <IconButton size="small" title={soloPlaying ? `Pause ${track.name}` : `Play ${track.name}`}
+                                    disabled={!clips.length || soloStatus === "starting" || soloStatus === "pausing"}
+                                    onClick={() => void togglePlayback(track.id)}>
+                                    {soloPlaying ? <PauseIcon /> : <PlayArrowIcon />}
+                                </IconButton>
+                                {soloStatus !== "stopped" && <IconButton size="small" title={`Reset ${track.name}`} onClick={reset}>
+                                    <ReplayIcon />
+                                </IconButton>}
+                                <Typography component="h3" variant="subtitle1">{track.name}</Typography>
+                            </Stack>
+                            <Box sx={{ position: "relative", height: laneCount * 50, bgcolor: "action.hover",
+                                border: 1, borderColor: "divider", borderRadius: 1 }}>
+                                {clips.map((clip) => <AudioClipBlock key={clip.id}
+                                    label={audioAssets.find((asset) => asset.id === clip.assetId)?.name ?? "Missing audio"}
+                                    start={clip.start} duration={clip.duration} lane={clip.lane} loopSeconds={loopSeconds}
+                                    disabled={editingLocked}
+                                    onMove={(start) => { if (canEdit()) onClipMove(track.id, clip.id, start); }}
+                                    onRemove={() => { if (canEdit()) onClipRemove(track.id, clip.id); }}
+                                />)}
+                                <Box sx={{ position: "absolute", insetBlock: -5,
+                                    left: followsPlayhead || visibleSeek !== null ? playheadPosition : "var(--seek-preview, 0%)",
+                                    width: 2, bgcolor: "error.main", pointerEvents: "none" }} />
+                            </Box>
+                        </Stack>;
+                    }
+                    const arranged = arrangedTracks.find(({ id }) => id === track.id);
+                    if (!arranged) return null;
+                    const { id, name, instrument, notes, laneCount } = arranged;
                     const drumKey = instrument.startsWith("drum:") ? Number(instrument.slice("drum:".length)) : null;
                     const soloStatus = active?.trackId === id ? active.status : "stopped";
                     const soloPlaying = soloStatus === "playing" || soloStatus === "pausing";
@@ -584,38 +619,7 @@ export default function SoundTimeline({
                         </Stack>
                     );
                 })}
-                {tracks.filter(isAudioTrack).map((track) => {
-                    const { notes: clips, laneCount } = layoutBlocks(track.clips, loopSeconds);
-                    const soloStatus = active?.trackId === track.id ? active.status : "stopped";
-                    const soloPlaying = soloStatus === "playing" || soloStatus === "pausing";
-                    const followsPlayhead = active !== null && (active.trackId === null || active.trackId === track.id);
-                    return <Stack component="section" key={track.id} spacing={1}>
-                        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-                            <IconButton size="small" title={soloPlaying ? `Pause ${track.name}` : `Play ${track.name}`}
-                                disabled={!clips.length || soloStatus === "starting" || soloStatus === "pausing"}
-                                onClick={() => void togglePlayback(track.id)}>
-                                {soloPlaying ? <PauseIcon /> : <PlayArrowIcon />}
-                            </IconButton>
-                            {soloStatus !== "stopped" && <IconButton size="small" title={`Reset ${track.name}`} onClick={reset}>
-                                <ReplayIcon />
-                            </IconButton>}
-                            <Typography component="h3" variant="subtitle1">{track.name}</Typography>
-                        </Stack>
-                        <Box sx={{ position: "relative", height: laneCount * 50, bgcolor: "action.hover",
-                            border: 1, borderColor: "divider", borderRadius: 1 }}>
-                            {clips.map((clip) => <AudioClipBlock key={clip.id}
-                                label={audioAssets.find((asset) => asset.id === clip.assetId)?.name ?? "Missing audio"}
-                                start={clip.start} duration={clip.duration} lane={clip.lane} loopSeconds={loopSeconds}
-                                disabled={editingLocked}
-                                onMove={(start) => { if (canEdit()) onClipMove(track.id, clip.id, start); }}
-                                onRemove={() => { if (canEdit()) onClipRemove(track.id, clip.id); }}
-                            />)}
-                            <Box sx={{ position: "absolute", insetBlock: -5,
-                                left: followsPlayhead || visibleSeek !== null ? playheadPosition : "var(--seek-preview, 0%)",
-                                width: 2, bgcolor: "error.main", pointerEvents: "none" }} />
-                        </Box>
-                    </Stack>;
-                })}
+
             </Stack>
             <Button
                 startIcon={<AddIcon />}

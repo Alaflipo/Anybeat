@@ -160,10 +160,14 @@ def initialize_library(path: Path) -> None:
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 content_type TEXT NOT NULL,
+                duration REAL,
                 created_at TEXT NOT NULL
             )
             """
         )
+        asset_columns = {row["name"] for row in connection.execute("PRAGMA table_info(audio_assets)")}
+        if "duration" not in asset_columns:
+            connection.execute("ALTER TABLE audio_assets ADD COLUMN duration REAL")
 
 
 def timestamp() -> str:

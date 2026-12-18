@@ -1,4 +1,4 @@
-export type AudioAsset = { id: string; name: string; contentType: string };
+export type AudioAsset = { id: string; name: string; contentType: string; duration: number | null };
 
 export function audioUrl(id: string) {
     return `/api/audio/${encodeURIComponent(id)}`;
