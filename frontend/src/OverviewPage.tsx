@@ -324,7 +324,7 @@ export default function OverviewPage({ clips, setClips }: OverviewProps) {
         {loading && <Typography role="status" sx={{ mb: 2 }}>Loading saved sources…</Typography>}
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
         <Stack direction="row" spacing={2} sx={{ alignItems: "center", mb: 2 }}>
-            <Button variant="contained" disabled={!duration || loading || status === "starting"}
+            <Button variant="contained" disabled={!duration || loading || adding || status === "starting"}
                 startIcon={status === "playing" ? <PauseIcon /> : <PlayArrowIcon />}
                 onClick={() => void togglePlayback()}>
                 {status === "playing" ? "Pause" : status === "starting" ? "Starting…" : "Play"}

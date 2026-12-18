@@ -3,6 +3,7 @@ import processorUrl from "spessasynth_lib/dist/spessasynth_processor.min.js?url"
 import { midiNoteNumber } from "./generalMidi";
 import { audioUrl } from "./audioApi";
 import { isAudioTrack } from "./song";
+import { loadSoundBank } from "./soundBank";
 import type { SoundTrack, TimelineTrack } from "./SoundTimeline";
 
 type NoteEvent = {
@@ -15,7 +16,6 @@ type NoteEvent = {
 
 let context: AudioContext | undefined;
 let processor: Promise<void> | undefined;
-let soundBank: Promise<ArrayBuffer> | undefined;
 const decodedAudio = new Map<string, Promise<AudioBuffer>>();
 
 function loadAudio(id: string, context: AudioContext) {
@@ -31,20 +31,6 @@ function loadAudio(id: string, context: AudioContext) {
         decodedAudio.set(id, buffer);
     }
     return buffer;
-}
-
-function loadSoundBank() {
-    // Keep the original bytes for later sessions. The worklet takes ownership of each copy.
-    soundBank ??= fetch(`${import.meta.env.BASE_URL}soundfonts/GeneralUser-GS.sf2`)
-        .then((response) => {
-            if (!response.ok) throw new Error("Could not load the General MIDI sound bank.");
-            return response.arrayBuffer();
-        })
-        .catch((error: unknown) => {
-            soundBank = undefined;
-            throw error;
-        });
-    return soundBank;
 }
 
 export function createTimelineAudio(tracks: readonly TimelineTrack[], loopSeconds: number, offsetSeconds = 0) {

@@ -4,6 +4,7 @@ import { audioUrl } from "./audioApi";
 import { midiNoteNumber } from "./generalMidi";
 import type { MixClip } from "./mix";
 import { isAudioTrack } from "./song";
+import { loadSoundBank } from "./soundBank";
 import type { SoundTrack } from "./SoundTimeline";
 
 type NoteEvent = {
@@ -20,21 +21,6 @@ type SampleEvent = {
     buffer: AudioBuffer;
     gain: GainNode;
 };
-
-let soundBank: Promise<ArrayBuffer> | undefined;
-
-function loadSoundBank() {
-    soundBank ??= fetch(`${import.meta.env.BASE_URL}soundfonts/GeneralUser-GS.sf2`)
-        .then((response) => {
-            if (!response.ok) throw new Error("Could not load the General MIDI sound bank.");
-            return response.arrayBuffer();
-        })
-        .catch((error: unknown) => {
-            soundBank = undefined;
-            throw error;
-        });
-    return soundBank;
-}
 
 function effectiveVolume(clip: MixClip) {
     return clip.muted ? 0 : clip.volume / 100;
