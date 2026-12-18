@@ -143,6 +143,66 @@ class SongApiTest(unittest.TestCase):
             self.assertEqual(saved["bpm"], 72)
             self.assertEqual(saved["timeSignature"], time_signature)
 
+    def test_ai_edit_uses_saved_meter_and_preserves_untouched_timing(self):
+        time_signature = {"numerator": 3, "denominator": 4}
+        original_hit = {**SONG["tracks"][0]["blocks"][0], "start": 0.04, "duration": 0.19}
+        original = {
+            **SONG, "bpm": 120, "timeSignature": time_signature, "loopSeconds": 3,
+            "tracks": [{**SONG["tracks"][0], "blocks": [original_hit, SONG["tracks"][0]["blocks"][1]]}],
+        }
+        edited = {
+            "name": SONG["name"], "loopSteps": None,
+            "tracks": [
+                {**SONG["tracks"][0], "blocks": [
+                    {"id": "kick", "note": "C2", "velocity": 94, "timing": None},
+                    {"id": "snare", "note": "D2", "velocity": None, "timing": {"startStep": 12, "durationSteps": 1}},
+                ]},
+                {**SONG["tracks"][1], "blocks": [
+                    {"id": "piano-g4", "note": "G4", "velocity": None, "timing": {"startStep": 16, "durationSteps": 4}},
+                ]},
+            ],
+        }
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), TestClient(app) as client:
+            song_id = client.post("/api/songs", json=original).json()["id"]
+            path = f"/api/songs/{song_id}"
+            with patch("httpx.post", return_value=openai_output(edited)) as post:
+                response = client.post(f"{path}/edit", json={"prompt": "Move the snare to bar two and add piano."})
+            self.assertEqual(response.status_code, 200, response.text)
+            saved = response.json()
+            self.assertEqual(saved["timeSignature"], time_signature)
+            self.assertEqual(saved["bpm"], 120)
+            self.assertEqual(saved["loopSeconds"], 3)
+            self.assertEqual(saved["tracks"][0]["blocks"][0], original_hit)
+            self.assertEqual(saved["tracks"][0]["blocks"][1]["start"], 1.5)
+            self.assertEqual(saved["tracks"][1]["blocks"][0]["start"], 2)
+            self.assertEqual(saved["tracks"][1]["blocks"][0]["duration"], 0.5)
+            self.assertEqual(client.get(path).json(), saved)
+
+            request = post.call_args.kwargs["json"]
+            self.assertIn("fixed at 3/4", request["instructions"])
+            self.assertIn("beats start at steps 0, 4, 8; bar 2 starts at 12", request["instructions"])
+            current_song = json.loads(request["input"].removeprefix("Existing Song:\n").split("\n\n", 1)[0])
+            self.assertEqual(current_song["timeSignature"], time_signature)
+            self.assertEqual(current_song["loopSteps"], 24)
+            self.assertEqual(current_song["tracks"][0]["blocks"][0]["timing"]["startStep"], 0.32)
+
+    def test_ai_edit_rejects_invalid_timing_without_saving(self):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), TestClient(app) as client:
+            original = client.post("/api/songs", json=SONG).json()
+            path = f"/api/songs/{original['id']}"
+            for timing in (None, {"startStep": 1.5, "durationSteps": 1}, {"startStep": 63, "durationSteps": 2}):
+                with self.subTest(timing=timing):
+                    edited = {
+                        "name": SONG["name"], "loopSteps": None,
+                        "tracks": [{**SONG["tracks"][1], "blocks": [
+                            {"id": "new-note", "note": "C4", "velocity": None, "timing": timing},
+                        ]}],
+                    }
+                    with patch("httpx.post", return_value=openai_output(edited)):
+                        response = client.post(f"{path}/edit", json={"prompt": "Add piano."})
+                    self.assertEqual(response.status_code, 502, response.text)
+                    self.assertEqual(client.get(path).json(), original)
+
     def test_generation_saves_a_playable_song_with_its_prompt(self):
         time_signature = {"numerator": 3, "denominator": 4}
         generated = {**GENERATED_SONG, "name": "Happy Loop"}

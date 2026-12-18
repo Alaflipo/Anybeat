@@ -7,9 +7,10 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from songs import (
-    DEFAULT_BPM, DEFAULT_TIME_SIGNATURE, GENERATED_SONG_SCHEMA, SONG_EDIT_INSTRUCTIONS, SONG_SCHEMA,
-    TIME_SIGNATURE_INSTRUCTIONS, TIME_SIGNATURE_SCHEMA,
-    GeneratedSong, Song, TimeSignature, choose_generation_bpm, generation_instructions, requested_time_signature,
+    DEFAULT_BPM, DEFAULT_TIME_SIGNATURE, EDITED_SONG_SCHEMA, GENERATED_SONG_SCHEMA, SONG_EDIT_INSTRUCTIONS,
+    STEPS_PER_BEAT, TIME_SIGNATURE_INSTRUCTIONS, TIME_SIGNATURE_SCHEMA,
+    EditedSong, GeneratedSong, Song, TimeSignature, choose_generation_bpm, generation_instructions,
+    meter_grid_instructions, requested_time_signature,
 )
 
 
@@ -138,18 +139,24 @@ def edit_song(prompt: str, existing_song: Song) -> Song:
     model = os.environ.get("OPENAI_SONG_MODEL", "gpt-6.2-sol")
     bpm = existing_song.bpm or DEFAULT_BPM
     time_signature = existing_song.timeSignature or DEFAULT_TIME_SIGNATURE
+    seconds_per_step = 60 / (bpm * STEPS_PER_BEAT)
     existing_data = {
         "name": existing_song.name,
         "bpm": bpm,
-        "loopSeconds": existing_song.loopSeconds,
+        "timeSignature": time_signature.model_dump(),
+        "loopSteps": round(existing_song.loopSeconds / seconds_per_step, 9),
         "tracks": [
             {
+                "id": track.id,
                 "name": track.name,
                 "instrument": track.instrument,
                 "blocks": [
                     {
-                        "start": block.start,
-                        "duration": block.duration,
+                        "id": block.id,
+                        "timing": {
+                            "startStep": round(block.start / seconds_per_step, 9),
+                            "durationSteps": round(block.duration / seconds_per_step, 9),
+                        },
                         "note": block.note,
                         "velocity": block.velocity,
                     }
@@ -162,11 +169,10 @@ def edit_song(prompt: str, existing_song: Song) -> Song:
     try:
         instructions = (
             f"{SONG_EDIT_INSTRUCTIONS} The existing tempo is {bpm:g} BPM. "
-            f"Each quarter note lasts {60 / bpm:g} seconds. "
-            f"The time signature is {time_signature.numerator}/{time_signature.denominator}."
+            f"{meter_grid_instructions(time_signature)}"
         )
         edit_prompt = f"Existing Song:\n{json.dumps(existing_data)}\n\nRequested changes:\n{prompt}"
-        output = request_song_output(api_key, model, instructions, edit_prompt, "song", SONG_SCHEMA)
-        return Song.model_validate_json(output)
-    except (httpx.HTTPError, ValueError, ValidationError, KeyError, StopIteration, TypeError, IndexError):
+        output = request_song_output(api_key, model, instructions, edit_prompt, "song_edit", EDITED_SONG_SCHEMA)
+        return EditedSong.model_validate_json(output).to_song(existing_song, seconds_per_step)
+    except (httpx.HTTPError, ValueError, ValidationError, KeyError, StopIteration, TypeError, IndexError, OverflowError):
         raise HTTPException(status_code=502, detail="Song editing failed") from None

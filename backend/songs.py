@@ -201,6 +201,57 @@ class GeneratedSong(SongData):
         )
 
 
+class NoteStepTiming(SongData):
+    startStep: Annotated[int, Field(ge=0)]
+    durationSteps: Annotated[int, Field(ge=1)]
+
+
+class EditedNoteBlock(NoteData):
+    timing: NoteStepTiming | None
+
+    def to_note_block(self, original: NoteBlock | None, seconds_per_step: float) -> NoteBlock:
+        if self.timing is None:
+            if original is None:
+                raise ValueError("New note blocks must specify their grid timing")
+            start, duration = original.start, original.duration
+        else:
+            start = self.timing.startStep * seconds_per_step
+            duration = self.timing.durationSteps * seconds_per_step
+        return NoteBlock(id=self.id, note=self.note, velocity=self.velocity, start=start, duration=duration)
+
+
+class EditedTrack(TrackData):
+    blocks: list[EditedNoteBlock]
+
+
+class EditedSong(SongData):
+    name: str
+    loopSteps: Annotated[int, Field(ge=1)] | None
+    tracks: Annotated[list[EditedTrack], Field(min_length=1)]
+
+    def to_song(self, original: Song, seconds_per_step: float) -> Song:
+        original_blocks = {
+            (track.id, block.id): block
+            for track in original.tracks
+            for block in track.blocks
+        }
+        tracks = [
+            Track(
+                id=track.id, name=track.name, instrument=track.instrument,
+                blocks=[
+                    block.to_note_block(original_blocks.get((track.id, block.id)), seconds_per_step)
+                    for block in track.blocks
+                ],
+            )
+            for track in self.tracks
+        ]
+        loop_seconds = original.loopSeconds if self.loopSteps is None else self.loopSteps * seconds_per_step
+        return Song(
+            name=self.name, bpm=original.bpm, timeSignature=original.timeSignature,
+            loopSeconds=loop_seconds, tracks=tracks,
+        )
+
+
 @contextmanager
 def connect(path: Path) -> Iterator[sqlite3.Connection]:
     with closing(sqlite3.connect(path)) as connection, connection:
@@ -284,6 +335,16 @@ GENERATED_SONG_SCHEMA = song_schema(
     },
 )
 
+EDITED_SONG_SCHEMA = song_schema(
+    {"loopSteps": {"type": ["integer", "null"], "minimum": 1}},
+    {
+        "timing": {"anyOf": [
+            strict_object(NoteStepTiming.model_json_schema()["properties"]),
+            {"type": "null"},
+        ]},
+    },
+)
+
 
 SONG_INSTRUCTIONS = (
     "Compose a playable Anybeat Song matching the user's musical idea. "
@@ -304,20 +365,26 @@ TIME_SIGNATURE_INSTRUCTIONS = (
 )
 
 
-def generation_instructions(bpm: float, time_signature: TimeSignature) -> str:
+def meter_grid_instructions(time_signature: TimeSignature) -> str:
     bar_steps = time_signature.steps_per_bar
     beat_starts = ", ".join(str(step) for step in range(0, bar_steps, time_signature.steps_per_meter_beat))
     return (
-        f"Compose a playable Anybeat Song based on the user prompt at {bpm:g} quarter notes per minute ({bpm:g} BPM). "
         f"The time signature is fixed at {time_signature.numerator}/{time_signature.denominator}. "
-        f"Use 1 to {MAX_GENERATED_BARS} complete bars and up to {MAX_GENERATED_TRACKS} tracks, with at least one note. "
         "All tracks share the same grid. Each integer step is one sixteenth note. "
-        f"A bar takes {bar_steps} steps. The first bar's beats start at steps {beat_starts}; bar 2 starts at {bar_steps}. "
+        f"A bar takes {bar_steps} steps. The first bar's beats start at steps {beat_starts}; bar 2 starts at {bar_steps}."
+    )
+
+
+def generation_instructions(bpm: float, time_signature: TimeSignature) -> str:
+    return (
+        f"Compose a playable Anybeat Song based on the user prompt at {bpm:g} quarter notes per minute ({bpm:g} BPM). "
+        f"{meter_grid_instructions(time_signature)} "
+        f"Use 1 to {MAX_GENERATED_BARS} complete bars and up to {MAX_GENERATED_TRACKS} tracks, with at least one note. "
         "Phrase the music and place rhythmic accents around that repeating bar grid. "
         "For a waltz in 3/4, use a strong first beat followed by two lighter beats. "
         "Set startStep to the note's grid position and durationSteps to its length. "
         "Use durationSteps 4 for a quarter note in any meter. "
-        f"Every note must end by bars times {bar_steps}. "
+        f"Every note must end by bars times {time_signature.steps_per_bar}. "
         "Align the tracks rhythmically while allowing syncopation. "
         "Use instruments drum-kit, program:0 through program:127, or drum:35 through drum:81. "
         "Use MIDI pitch names such as C4 in the note field, including for drum hits. "
@@ -327,16 +394,16 @@ def generation_instructions(bpm: float, time_signature: TimeSignature) -> str:
 
 SONG_EDIT_INSTRUCTIONS = (
     "Edit the existing Anybeat Song according to the user's requested changes. "
-    "Preserve musical material the user did not ask to change when possible. "
-    "Return the complete updated Song, not a description of the changes. "
-    "Keep the existing BPM and time signature, and align new beats across tracks with that grid. "
-    "Restrict the Song to 4 to 16 seconds in length, with no more than 10 tracks, "
-    "and at least one track containing note blocks. "
+    "Return the complete updated Song. Preserve musical material the user did not ask to change. "
+    "Keep the IDs of existing tracks and notes and assign unique IDs to added ones. "
+    "Return null for loopSteps to keep the current loop length. "
+    "Change loopSteps to a whole number of steps only if the user requests a different loop length. "
+    "Return null for an existing note's timing whenever its timing stays the same, including pitch or velocity edits. "
+    "For every new note or timing change, return a timing object with integer startStep and durationSteps. "
+    "Fit every note within the loop. Use the existing meter's beat and bar positions for the new material. "
     "Use instruments drum-kit, program:0 through program:127, or drum:35 through drum:81. "
-    "The note field is always a MIDI pitch name such as C4 or F#3, including for drum hits; "
-    "drum:36 is an instrument identifier, never a note. Starts and durations are seconds; "
-    "Give tracks unique IDs and blocks unique IDs within each track. Starts and durations are seconds; "
-    "every block must fit in the loop. Use null velocity when no velocity is needed."
+    "Use MIDI pitch names such as C4 or F#3 in the note field, including for drum hits. "
+    "Use null velocity when no velocity is needed."
 )
 
 
