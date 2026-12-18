@@ -74,7 +74,10 @@ def generate_and_save_song_with_ollama(data: TextGenerationRequest, request: Req
 def edit_and_save_song(song_id: str, data: GenerationRequest, request: Request) -> SavedSong:
     existing_song = load_song(song_id, request)
     edited_song = edit_song(data.prompt, existing_song)
-    return update_song(song_id, edited_song.model_copy(update={"bpm": existing_song.bpm}), request)
+    return update_song(song_id, edited_song.model_copy(update={
+        "bpm": existing_song.bpm,
+        "timeSignature": existing_song.timeSignature,
+    }), request)
 
 
 @router.post("", status_code=201, response_model_exclude_none=True)

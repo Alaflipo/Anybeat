@@ -34,6 +34,8 @@ The frontend uses React, TypeScript, Vite, and SpessaSynth for MIDI playback. Ru
 
 Set **Generation BPM** to choose a tempo for the whole Song. Leave it on **Auto** to use a tempo in the prompt such as “92 BPM,” “slow” (80 BPM), or “fast” (150 BPM). The default is 120 BPM. Both providers compose on the same sixteenth-note grid across tracks.
 
+The AI chooses a time signature from the prompt before composing the notes. For example, “a waltz” suggests 3/4. You can also specify a meter directly, such as “a groove in 7/8.” Anybeat uses that meter to build the composition grid, saves it with the Song, and draws a thicker line at the start of each bar.
+
 Install and start [Ollama](https://ollama.com/), then download the model:
 
 ```sh

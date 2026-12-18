@@ -10,7 +10,8 @@ import DraggableSoundBlock from "./DraggableSoundBlock";
 import { createTimelineAudio } from "./timelineAudio";
 import { instruments, midiNoteName, midiNoteNumber } from "./generalMidi";
 import type { Instrument } from "./generalMidi";
-import { BEATS_PER_BAR, BEAT_STEP, MAX_BPM, MIN_BPM, secondsToBeats } from "./song";
+import { BEAT_STEP, DEFAULT_TIME_SIGNATURE, MAX_BPM, MIN_BPM, meterBeatLength, secondsToBeats } from "./song";
+import type { TimeSignature } from "./song";
 
 const instrumentOptions = [...instruments.keys()];
 const playheadPosition = "var(--seek-preview, var(--seek-position, var(--playhead-position, 0%)))";
@@ -37,6 +38,7 @@ type SoundTimelineProps = {
     tracks: readonly SoundTrack[];
     loopBeats: number;
     bpm: number;
+    timeSignature?: TimeSignature;
     onBpmChange: (bpm: number) => void;
     metronomeEnabled: boolean;
     onMetronomeChange: (enabled: boolean) => void;
@@ -87,7 +89,7 @@ function layoutBlocks(blocks: readonly SoundBlock[], loopBeats: number) {
 }
 
 export default function SoundTimeline({
-    tracks, loopBeats, bpm, onBpmChange, metronomeEnabled, onMetronomeChange,
+    tracks, loopBeats, bpm, timeSignature = DEFAULT_TIME_SIGNATURE, onBpmChange, metronomeEnabled, onMetronomeChange,
     onTrackAdd, onInstrumentChange, onBlockAdd, onBlockNoteChange, onBlockTimingChange,
 }: SoundTimelineProps) {
     // The timeline element holds one CSS position inherited by all the playheads.
@@ -115,12 +117,21 @@ export default function SoundTimeline({
         ...layoutBlocks(track.blocks, validLoop ? loopBeats : 0),
     }));
     const beatWidth = validLoop ? 100 / loopBeats : 0;
-    // On longer songs, label bars instead of individual beats.
-    const tickStep = loopBeats <= 16 ? 1 : BEATS_PER_BAR * Math.ceil(loopBeats / (16 * BEATS_PER_BAR));
-    const gridStep = loopBeats <= 32 ? 1 : tickStep;
+    const meterBeat = meterBeatLength(timeSignature);
+    const beatsPerBar = timeSignature.numerator;
+    const meterBeats = loopBeats / meterBeat;
+    // On longer Songs, show fewer labels while keeping their absolute beat numbers.
+    const labelStride = meterBeats <= 32 ? 1 : beatsPerBar * Math.ceil(meterBeats / (32 * beatsPerBar));
     const ticks = validLoop
-        ? Array.from({ length: Math.floor(loopBeats / tickStep) + 1 }, (_, index) => index * tickStep)
+        ? Array.from({ length: Math.max(1, Math.ceil((meterBeats - 1e-9) / labelStride)) },
+            (_, index) => index * labelStride)
         : [];
+    const gridBeatWidth = beatWidth * meterBeat;
+    const showBeatLines = meterBeats <= 64;
+    const barLine = "linear-gradient(to right, rgba(127,127,127,0.55) 2px, transparent 2px)";
+    const beatLine = "linear-gradient(to right, rgba(127,127,127,0.2) 1px, transparent 1px)";
+    const barBackgroundSize = `${gridBeatWidth * beatsPerBar}% 100%`;
+    const beatBackgroundSize = `${gridBeatWidth}% 100%`;
     const canPlay = validLoop && (
         metronomeEnabled || mixStatus === "playing" || arrangedTracks.some(({ notes }) => notes.length > 0)
     );
@@ -176,9 +187,7 @@ export default function SoundTimeline({
     }
 
     function formatRulerValue(position: number) {
-        const bar = Math.floor(position / BEATS_PER_BAR) + 1;
-        const beat = 1 + position % BEATS_PER_BAR;
-        return `Bar ${bar}, beat ${Number(beat.toFixed(3))}`;
+        return `Beat ${Number((1 + position / meterBeat).toFixed(3))}`;
     }
 
     function previewSeek(event: PointerEvent<HTMLDivElement>) {
@@ -280,7 +289,9 @@ export default function SoundTimeline({
         const position = seekPosition ?? (previous?.trackId === trackId ? previous.pausedAt : 0);
         const offset = position === loopBeats ? 0 : position;
         previous?.dispose();
-        const audio = createTimelineAudio(playableTracks, { loopBeats, bpm, offsetBeat: offset, metronomeEnabled });
+        const audio = createTimelineAudio(playableTracks, {
+            loopBeats, bpm, timeSignature, offsetBeat: offset, metronomeEnabled,
+        });
         const session: PlaybackSession = {
             trackId,
             status: "starting",
@@ -349,7 +360,7 @@ export default function SoundTimeline({
                     sx={{ width: 110 }}
                 />
                 <Typography variant="body2" color="text.secondary">
-                    {Number(loopBeats.toFixed(3))} beats · 4/4
+                    {Number(meterBeats.toFixed(3))} beats · {beatsPerBar}/{timeSignature.denominator}
                 </Typography>
             </Stack>
 
@@ -403,13 +414,13 @@ export default function SoundTimeline({
                             color="text.secondary"
                             sx={{
                                 position: "absolute",
-                                left: `${beat * beatWidth}%`,
+                                left: `${beat * gridBeatWidth}%`,
                                 transform: beat === 0 ? undefined
-                                    : loopBeats - beat < tickStep / 2 ? "translateX(-100%)" : "translateX(-50%)",
+                                    : meterBeats - beat < labelStride / 2 ? "translateX(-100%)" : "translateX(-50%)",
                                 whiteSpace: "nowrap",
                             }}
                         >
-                            {Math.floor(beat / BEATS_PER_BAR) + 1}.{beat % BEATS_PER_BAR + 1}
+                            {beat + 1}
                         </Typography>
                     ))}
                     {validLoop && <Box sx={{
@@ -487,11 +498,12 @@ export default function SoundTimeline({
                                     border: 1,
                                     borderColor: "divider",
                                     borderRadius: 1,
-                                    // Repeat a thin line at each labeled interval.
-                                    backgroundImage: beatWidth
-                                        ? "linear-gradient(to left, rgba(127,127,127,0.2) 1px, transparent 1px)"
+                                    backgroundImage: validLoop
+                                        ? showBeatLines ? `${barLine}, ${beatLine}` : barLine
                                         : undefined,
-                                    backgroundSize: beatWidth ? `${beatWidth * gridStep}% 100%` : undefined,
+                                    backgroundSize: showBeatLines
+                                        ? `${barBackgroundSize}, ${beatBackgroundSize}`
+                                        : barBackgroundSize,
                                 }}
                             >
                                 {notes.map(({ id: blockId, note, startBeat, durationBeats, lane }) => (

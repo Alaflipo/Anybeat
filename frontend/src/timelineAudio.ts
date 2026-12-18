@@ -2,7 +2,8 @@ import type { WorkletSynthesizer } from "spessasynth_lib";
 import processorUrl from "spessasynth_lib/dist/spessasynth_processor.min.js?url";
 import { midiNoteNumber } from "./generalMidi";
 import type { Instrument } from "./generalMidi";
-import { BEATS_PER_BAR, beatsToSeconds, secondsToBeats } from "./song";
+import { beatsToSeconds, meterBeatLength, secondsToBeats } from "./song";
+import type { TimeSignature } from "./song";
 
 type AudioTrack = {
     instrument: Instrument;
@@ -12,6 +13,7 @@ type AudioTrack = {
 type PlaybackOptions = {
     loopBeats: number;
     bpm: number;
+    timeSignature: TimeSignature;
     offsetBeat: number;
     metronomeEnabled: boolean;
 };
@@ -44,14 +46,13 @@ function loadSoundBank() {
 
 export function createTimelineAudio(
     tracks: readonly AudioTrack[],
-    { loopBeats, bpm, offsetBeat, metronomeEnabled }: PlaybackOptions,
+    { loopBeats, bpm, timeSignature, offsetBeat, metronomeEnabled }: PlaybackOptions,
 ) {
     const loopSeconds = beatsToSeconds(loopBeats, bpm);
     const offsetSeconds = beatsToSeconds(offsetBeat, bpm);
     // A whole-beat loop can round slightly upward when loaded from saved seconds.
-    const wholeBeats = Math.round(loopBeats);
-    const clicksPerLoop = wholeBeats > 0 && Math.abs(loopBeats - wholeBeats) < 1e-9
-        ? wholeBeats : Math.ceil(loopBeats);
+    const meterBeat = meterBeatLength(timeSignature);
+    const clicksPerLoop = Math.max(1, Math.ceil(loopBeats / meterBeat - 1e-9));
     let synth: WorkletSynthesizer | undefined;
     let mixBus: DynamicsCompressorNode | undefined;
     let metronomeBus: GainNode | undefined;
@@ -76,17 +77,17 @@ export function createTimelineAudio(
         const earliest = Math.max(audio.currentTime, startedAt + offsetSeconds);
         const elapsed = earliest - startedAt;
         const cycle = Math.floor(elapsed / loopSeconds);
-        const beat = Math.floor(secondsToBeats(elapsed - cycle * loopSeconds, bpm));
+        const beat = Math.floor(secondsToBeats(elapsed - cycle * loopSeconds, bpm) / meterBeat);
         // Jump ahead if the tab was suspended or the metronome was off.
         nextClick = Math.max(nextClick, cycle * clicksPerLoop + beat);
 
         while (true) {
             const loop = Math.floor(nextClick / clicksPerLoop);
             const beat = nextClick % clicksPerLoop;
-            const time = startedAt + loop * loopSeconds + beatsToSeconds(beat, bpm);
+            const time = startedAt + loop * loopSeconds + beatsToSeconds(beat * meterBeat, bpm);
             if (time > horizon) break;
             if (time >= earliest) {
-                const downbeat = beat % BEATS_PER_BAR === 0;
+                const downbeat = beat % timeSignature.numerator === 0;
                 const oscillator = audio.createOscillator();
                 const envelope = audio.createGain();
                 oscillator.frequency.value = downbeat ? 1500 : 1000;

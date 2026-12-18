@@ -6,7 +6,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from math import isclose
 from pathlib import Path
-from typing import Annotated, Iterator, Self
+from typing import Annotated, Iterator, Literal, Self
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -15,13 +15,31 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 DEFAULT_BPM = 120
 BPM = Annotated[float, Field(ge=1, le=1000)]
 STEPS_PER_BEAT = 4
-STEPS_PER_BAR = 16
+STEPS_PER_WHOLE_NOTE = 4 * STEPS_PER_BEAT
 MAX_GENERATED_BARS = 4
 MAX_GENERATED_TRACKS = 10
+MAX_TIME_SIGNATURE_NUMERATOR = 16
+MAX_GENERATED_STEPS = MAX_GENERATED_BARS * MAX_TIME_SIGNATURE_NUMERATOR * STEPS_PER_WHOLE_NOTE
 
 
 class SongData(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class TimeSignature(SongData):
+    numerator: Annotated[int, Field(ge=1, le=MAX_TIME_SIGNATURE_NUMERATOR)]
+    denominator: Literal[1, 2, 4, 8, 16]
+
+    @property
+    def steps_per_meter_beat(self) -> int:
+        return STEPS_PER_WHOLE_NOTE // self.denominator
+
+    @property
+    def steps_per_bar(self) -> int:
+        return self.numerator * self.steps_per_meter_beat
+
+
+DEFAULT_TIME_SIGNATURE = TimeSignature(numerator=4, denominator=4)
 
 
 class NoteData(SongData):
@@ -72,6 +90,7 @@ class Track(TrackData):
 class Song(SongData):
     name: str
     bpm: BPM | None = None
+    timeSignature: TimeSignature | None = None
     loopSeconds: Annotated[float, Field(gt=0)]
     tracks: Annotated[list[Track], Field(min_length=1)]
 
@@ -131,9 +150,21 @@ def choose_generation_bpm(prompt: str, bpm: float | None = None) -> float:
     return {"slow": 80, "fast": 150}[pace[1].lower()] if pace else DEFAULT_BPM
 
 
+def requested_time_signature(prompt: str) -> TimeSignature | None:
+    # Let the model resolve prompts that mention more than one meter.
+    matches = set(re.findall(r"(?<![\w/])([0-9]{1,2})\s*/\s*([0-9]{1,2})(?![\w/])", prompt))
+    if len(matches) != 1:
+        return None
+    numerator, denominator = matches.pop()
+    try:
+        return TimeSignature(numerator=int(numerator), denominator=int(denominator))
+    except ValidationError:
+        return None
+
+
 class GeneratedNoteBlock(NoteData):
-    startStep: Annotated[int, Field(ge=0, lt=MAX_GENERATED_BARS * STEPS_PER_BAR)]
-    durationSteps: Annotated[int, Field(ge=1, le=MAX_GENERATED_BARS * STEPS_PER_BAR)]
+    startStep: Annotated[int, Field(ge=0, lt=MAX_GENERATED_STEPS)]
+    durationSteps: Annotated[int, Field(ge=1, le=MAX_GENERATED_STEPS)]
 
 
 class GeneratedTrack(TrackData):
@@ -145,7 +176,7 @@ class GeneratedSong(SongData):
     bars: Annotated[int, Field(ge=1, le=MAX_GENERATED_BARS)]
     tracks: Annotated[list[GeneratedTrack], Field(min_length=1, max_length=MAX_GENERATED_TRACKS)]
 
-    def to_song(self, bpm: float) -> Song:
+    def to_song(self, bpm: float, time_signature: TimeSignature) -> Song:
         if not any(track.blocks for track in self.tracks):
             raise ValueError("A generated Song must contain notes")
 
@@ -165,8 +196,8 @@ class GeneratedSong(SongData):
             for track in self.tracks
         ]
         return Song(
-            name=self.name, bpm=bpm, tracks=tracks,
-            loopSeconds=self.bars * STEPS_PER_BAR * seconds_per_step,
+            name=self.name, bpm=bpm, timeSignature=time_signature, tracks=tracks,
+            loopSeconds=self.bars * time_signature.steps_per_bar * seconds_per_step,
         )
 
 
@@ -243,11 +274,13 @@ SONG_SCHEMA = song_schema(
     {"start": {"type": "number"}, "duration": {"type": "number"}},
 )
 
+TIME_SIGNATURE_SCHEMA = TimeSignature.model_json_schema()
+
 GENERATED_SONG_SCHEMA = song_schema(
     {"bars": {"type": "integer", "minimum": 1, "maximum": MAX_GENERATED_BARS}},
     {
-        "startStep": {"type": "integer", "minimum": 0, "maximum": MAX_GENERATED_BARS * STEPS_PER_BAR - 1},
-        "durationSteps": {"type": "integer", "minimum": 1, "maximum": MAX_GENERATED_BARS * STEPS_PER_BAR},
+        "startStep": {"type": "integer", "minimum": 0, "maximum": MAX_GENERATED_STEPS - 1},
+        "durationSteps": {"type": "integer", "minimum": 1, "maximum": MAX_GENERATED_STEPS},
     },
 )
 
@@ -262,15 +295,30 @@ SONG_INSTRUCTIONS = (
     "Use null velocity when no velocity is needed."
 )
 
-def generation_instructions(bpm: float) -> str:
+TIME_SIGNATURE_INSTRUCTIONS = (
+    "Choose one time signature for the Song before composition. "
+    "Honor the requested meter when supported. Otherwise infer it from the genre, dance, and rhythmic description. "
+    "A waltz normally uses 3/4 with a strong-weak-weak pulse. A four-on-the-floor groove normally uses 4/4. "
+    "Use 4/4 when the prompt offers no meaningful guidance about meter. "
+    "Return only the numerator and denominator."
+)
+
+
+def generation_instructions(bpm: float, time_signature: TimeSignature) -> str:
+    bar_steps = time_signature.steps_per_bar
+    beat_starts = ", ".join(str(step) for step in range(0, bar_steps, time_signature.steps_per_meter_beat))
     return (
-        f"Compose a playable Anybeat Song based on the user prompt at a fixed tempo of {bpm:g} BPM in 4/4. "
+        f"Compose a playable Anybeat Song based on the user prompt at {bpm:g} quarter notes per minute ({bpm:g} BPM). "
+        f"The time signature is fixed at {time_signature.numerator}/{time_signature.denominator}. "
         f"Use 1 to {MAX_GENERATED_BARS} complete bars and up to {MAX_GENERATED_TRACKS} tracks, with at least one note. "
         "All tracks share the same grid. Each integer step is one sixteenth note. "
-        "Beat starts in the first bar are steps 0, 4, 8, and 12. Bar 2 begins at step 16. "
+        f"A bar takes {bar_steps} steps. The first bar's beats start at steps {beat_starts}; bar 2 starts at {bar_steps}. "
+        "Phrase the music and place rhythmic accents around that repeating bar grid. "
+        "For a waltz in 3/4, use a strong first beat followed by two lighter beats. "
         "Set startStep to the note's grid position and durationSteps to its length. "
-        "For example, a quarter note starting on beat 2 has startStep 4 and durationSteps 4. "
-        "Every note must end by bars times 16. Align the tracks rhythmically while allowing syncopation. "
+        "Use durationSteps 4 for a quarter note in any meter. "
+        f"Every note must end by bars times {bar_steps}. "
+        "Align the tracks rhythmically while allowing syncopation. "
         "Use instruments drum-kit, program:0 through program:127, or drum:35 through drum:81. "
         "Use MIDI pitch names such as C4 in the note field, including for drum hits. "
         "Give tracks unique IDs and blocks unique IDs within each track. Use null for an unspecified velocity."
@@ -281,7 +329,7 @@ SONG_EDIT_INSTRUCTIONS = (
     "Edit the existing Anybeat Song according to the user's requested changes. "
     "Preserve musical material the user did not ask to change when possible. "
     "Return the complete updated Song, not a description of the changes. "
-    "Keep the existing BPM and align new beats across tracks with that tempo's 4/4 grid. "
+    "Keep the existing BPM and time signature, and align new beats across tracks with that grid. "
     "Restrict the Song to 4 to 16 seconds in length, with no more than 10 tracks, "
     "and at least one track containing note blocks. "
     "Use instruments drum-kit, program:0 through program:127, or drum:35 through drum:81. "

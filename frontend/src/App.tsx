@@ -517,6 +517,7 @@ export default function App() {
                             tracks={song.tracks}
                             loopBeats={song.loopBeats}
                             bpm={song.bpm}
+                            timeSignature={song.timeSignature}
                             metronomeEnabled={metronomeEnabled}
                             onMetronomeChange={setMetronomeEnabled}
                             onBpmChange={(bpm) => setEditor((current) => current && {

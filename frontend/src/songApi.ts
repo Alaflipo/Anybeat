@@ -15,9 +15,11 @@ export type ImageSongResult = {
     song: SavedSong;
 };
 
-function readSavedSong({ id, name, bpm = DEFAULT_BPM, loopSeconds, tracks }: SecondsSong & { id: string }): SavedSong {
+function readSavedSong({
+    id, name, bpm = DEFAULT_BPM, timeSignature, loopSeconds, tracks,
+}: SecondsSong & { id: string }): SavedSong {
     return {
-        id, name, bpm,
+        id, name, bpm, timeSignature,
         loopBeats: secondsToBeats(loopSeconds, bpm),
         tracks: tracks.map((track) => ({
             ...track,
@@ -50,9 +52,9 @@ async function request(path: string, options?: RequestInit, timeoutMs = 15_000) 
     return response;
 }
 
-export async function saveSong({ name, bpm, loopBeats, tracks }: Song, id?: string): Promise<SongSummary> {
+export async function saveSong({ name, bpm, timeSignature, loopBeats, tracks }: Song, id?: string): Promise<SongSummary> {
     const body: SecondsSong = {
-        name, bpm,
+        name, bpm, timeSignature,
         loopSeconds: beatsToSeconds(loopBeats, bpm),
         tracks: tracks.map((track) => ({
             ...track,
@@ -83,7 +85,7 @@ export type GenerationProvider = "openai" | "ollama";
 
 export async function generateSong(prompt: string, provider: GenerationProvider, bpm?: number): Promise<SavedSong> {
     const path = provider === "ollama" ? "/generate/ollama" : "/generate";
-    const timeoutMs = provider === "ollama" ? 120_000 : 60_000;
+    const timeoutMs = provider === "ollama" ? 250_000 : 125_000;
     const response = await request(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

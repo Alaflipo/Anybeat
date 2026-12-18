@@ -7,8 +7,9 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from songs import (
-    DEFAULT_BPM, GENERATED_SONG_SCHEMA, SONG_EDIT_INSTRUCTIONS, SONG_SCHEMA,
-    GeneratedSong, Song, choose_generation_bpm, generation_instructions,
+    DEFAULT_BPM, DEFAULT_TIME_SIGNATURE, GENERATED_SONG_SCHEMA, SONG_EDIT_INSTRUCTIONS, SONG_SCHEMA,
+    TIME_SIGNATURE_INSTRUCTIONS, TIME_SIGNATURE_SCHEMA,
+    GeneratedSong, Song, TimeSignature, choose_generation_bpm, generation_instructions, requested_time_signature,
 )
 
 
@@ -79,6 +80,35 @@ def interpret_image(image: bytes, mime_type: str) -> dict[str, str]:
         raise HTTPException(status_code=502, detail="Image interpretation failed") from None
 
 
+def request_song_output(
+    api_key: str, model: str, instructions: str, prompt: str, schema_name: str, schema: dict,
+    *, max_output_tokens: int = 6000, timeout: int = 90,
+) -> str:
+    response = httpx.post(
+        "https://api.openai.com/v1/responses",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": model,
+            "instructions": instructions,
+            "input": prompt,
+            "max_output_tokens": max_output_tokens,
+            "text": {"format": {"type": "json_schema", "name": schema_name, "strict": True, "schema": schema}},
+        },
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    result = response.json()
+    if not isinstance(result, dict) or result.get("status") != "completed":
+        raise ValueError("Response did not complete")
+    return next(
+        content["text"]
+        for item in result["output"]
+        if item["type"] == "message"
+        for content in item["content"]
+        if content["type"] == "output_text"
+    )
+
+
 def generate_song(prompt: str, bpm: float | None = None) -> Song:
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
@@ -86,32 +116,17 @@ def generate_song(prompt: str, bpm: float | None = None) -> Song:
     model = os.environ.get("OPENAI_SONG_MODEL", "gpt-6.2-sol")
     bpm = choose_generation_bpm(prompt, bpm)
     try:
-        response = httpx.post(
-            "https://api.openai.com/v1/responses",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": model,
-                "instructions": generation_instructions(bpm),
-                "input": prompt,
-                "max_output_tokens": 6000,
-                "text": {"format": {"type": "json_schema", "name": "song", "strict": True, "schema": GENERATED_SONG_SCHEMA}},
-            },
-            timeout=90,
+        time_signature = requested_time_signature(prompt)
+        if time_signature is None:
+            output = request_song_output(
+                api_key, model, TIME_SIGNATURE_INSTRUCTIONS, prompt, "time_signature", TIME_SIGNATURE_SCHEMA,
+                max_output_tokens=512, timeout=25,
+            )
+            time_signature = TimeSignature.model_validate_json(output)
+        output = request_song_output(
+            api_key, model, generation_instructions(bpm, time_signature), prompt, "song", GENERATED_SONG_SCHEMA,
         )
-        response.raise_for_status()
-        result = response.json()
-        if not isinstance(result, dict):
-            raise ValueError("Unexpected OpenAI response")
-        if result.get("status") != "completed":
-            raise ValueError("Response did not complete")
-        text = next(
-            content["text"]
-            for item in result["output"]
-            if item["type"] == "message"
-            for content in item["content"]
-            if content["type"] == "output_text"
-        )
-        return GeneratedSong.model_validate_json(text).to_song(bpm)
+        return GeneratedSong.model_validate_json(output).to_song(bpm, time_signature)
     except (httpx.HTTPError, ValueError, ValidationError, KeyError, StopIteration, TypeError, IndexError):
         raise HTTPException(status_code=502, detail="Song generation failed") from None
 
@@ -122,6 +137,7 @@ def edit_song(prompt: str, existing_song: Song) -> Song:
         raise HTTPException(status_code=503, detail="Song editing is not configured")
     model = os.environ.get("OPENAI_SONG_MODEL", "gpt-6.2-sol")
     bpm = existing_song.bpm or DEFAULT_BPM
+    time_signature = existing_song.timeSignature or DEFAULT_TIME_SIGNATURE
     existing_data = {
         "name": existing_song.name,
         "bpm": bpm,
@@ -144,34 +160,13 @@ def edit_song(prompt: str, existing_song: Song) -> Song:
         ],
     }
     try:
-        response = httpx.post(
-            "https://api.openai.com/v1/responses",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": model,
-                "instructions": (
-                    f"{SONG_EDIT_INSTRUCTIONS} The existing tempo is {bpm:g} BPM. "
-                    f"Each beat lasts {60 / bpm:g} seconds."
-                ),
-                "input": f"Existing Song:\n{json.dumps(existing_data)}\n\nRequested changes:\n{prompt}",
-                "max_output_tokens": 6000,
-                "text": {"format": {"type": "json_schema", "name": "song", "strict": True, "schema": SONG_SCHEMA}},
-            },
-            timeout=90,
+        instructions = (
+            f"{SONG_EDIT_INSTRUCTIONS} The existing tempo is {bpm:g} BPM. "
+            f"Each quarter note lasts {60 / bpm:g} seconds. "
+            f"The time signature is {time_signature.numerator}/{time_signature.denominator}."
         )
-        response.raise_for_status()
-        result = response.json()
-        if not isinstance(result, dict):
-            raise ValueError("Unexpected OpenAI response")
-        if result.get("status") != "completed":
-            raise ValueError("Response did not complete")
-        text = next(
-            content["text"]
-            for item in result["output"]
-            if item["type"] == "message"
-            for content in item["content"]
-            if content["type"] == "output_text"
-        )
-        return Song.model_validate_json(text)
+        edit_prompt = f"Existing Song:\n{json.dumps(existing_data)}\n\nRequested changes:\n{prompt}"
+        output = request_song_output(api_key, model, instructions, edit_prompt, "song", SONG_SCHEMA)
+        return Song.model_validate_json(output)
     except (httpx.HTTPError, ValueError, ValidationError, KeyError, StopIteration, TypeError, IndexError):
         raise HTTPException(status_code=502, detail="Song editing failed") from None
