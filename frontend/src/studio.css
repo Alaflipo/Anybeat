@@ -1,0 +1,361 @@
+@import url("https://fonts.googleapis.com/css2?family=DynaPuff:wght@500;700&family=Roboto:wght@400;500;600;700&display=swap");
+
+:root {
+    --studio-background: #f8f7f4;
+    --studio-ink: #30332d;
+    --studio-muted: #6d6c61;
+    --studio-border: #e4ded3;
+    --studio-paper: #fff;
+    --studio-coral: #bf453a;
+    --studio-display: "DynaPuff", "Roboto", sans-serif;
+}
+
+body { margin: 0; }
+
+.studio-app {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    background: var(--studio-background);
+    color: var(--studio-ink);
+    font-family: "Roboto", sans-serif;
+}
+
+.studio-header {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 4.5rem;
+    padding: 0.5rem clamp(0.75rem, 4vw, 3rem);
+    border-bottom: 1px solid var(--studio-border);
+    background: var(--studio-background);
+    font-weight: 600;
+    text-align: center;
+}
+
+.studio-header-title { grid-area: 1 / 2; }
+
+.studio-brand {
+    grid-area: 1 / 1;
+    justify-self: start;
+    display: inline-flex;
+    align-items: center;
+    color: var(--studio-coral);
+    font: 700 clamp(1.05rem, 3vw, 1.55rem)/1.2 var(--studio-display);
+}
+
+.studio-brand img {
+    display: block;
+    height: 1.45em;
+    width: auto;
+    margin-inline-end: -0.045em;
+    filter: drop-shadow(0.4px 0.4px 0 #292624) drop-shadow(-0.4px -0.4px 0 #292624);
+}
+
+button.studio-brand {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    cursor: pointer;
+}
+
+button.studio-brand:focus-visible {
+    outline: 2px solid var(--studio-coral);
+    outline-offset: 4px;
+}
+
+.studio-header .melody-close {
+    grid-area: 1 / 3;
+    justify-self: end;
+    background: #eeebe5;
+    color: var(--studio-ink);
+}
+
+.studio-header .studio-save {
+    grid-area: 1 / 3;
+    justify-self: end;
+}
+
+.studio-content {
+    box-sizing: border-box;
+    width: min(100%, 76rem);
+    margin-inline: auto;
+    padding: clamp(1rem, 4vw, 3rem);
+}
+
+.studio-content h1 {
+    margin: 0;
+    font: 500 clamp(1.7rem, 4vw, 2.8rem)/1.2 var(--studio-display);
+}
+
+.studio-intro,
+.melody-intro p,
+.studio-tip {
+    color: var(--studio-muted);
+    line-height: 1.5;
+}
+
+.melody-chat {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    max-width: 57rem;
+    min-height: calc(100dvh - 5.5rem - 1px);
+    padding-bottom: 0;
+}
+
+.melody-intro {
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+}
+
+.melody-intro img {
+    display: block;
+    padding: 0.35rem;
+    transform: scale(1.18);
+}
+
+.melody-intro p { margin: 0.55rem 0 0; }
+
+.melody-messages {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.85rem;
+    min-width: 0;
+}
+
+.melody-turn {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+}
+
+.melody-bubble {
+    align-self: flex-start;
+    box-sizing: border-box;
+    max-width: min(100%, 36rem);
+    margin: 0;
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--studio-border);
+    border-radius: 1.5rem 2.25rem 2.25rem;
+    background: var(--studio-paper);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+
+.melody-reply {
+    align-self: flex-end;
+    border-color: #e6c6bd;
+    border-radius: 2.25rem 1.5rem 2.25rem 2.25rem;
+    background: #f5e1dc;
+    white-space: pre-wrap;
+}
+
+.melody-composer-area,
+.melody-composer {
+    display: grid;
+    gap: 0.75rem;
+}
+
+.melody-composer-area {
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
+    padding-block: 0.75rem calc(0.75rem + env(safe-area-inset-bottom, 0px));
+    background: var(--studio-background);
+}
+
+.melody-composer {
+    padding: 0.85rem clamp(1.15rem, 3vw, 1.65rem);
+    border: 1px solid #dfcec1;
+    border-radius: 3.25rem;
+    background: var(--studio-paper);
+}
+
+.melody-chat .MuiOutlinedInput-root {
+    border-radius: 999px;
+}
+
+.melody-composer-prompt {
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+
+.melody-composer-prompt .MuiOutlinedInput-root {
+    padding-inline: 2.4rem 1rem;
+    border-radius: 3.25rem;
+    background: var(--studio-paper);
+}
+
+.melody-composer-prompt .MuiInputLabel-root {
+    margin-inline-start: 1.5rem;
+}
+
+.melody-composer-prompt .MuiOutlinedInput-notchedOutline {
+    padding-inline-start: 2.25rem;
+}
+
+.melody-actions {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 0.7rem;
+}
+
+.melody-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.melody-navigation {
+    margin-inline-start: auto;
+    flex-wrap: wrap;
+}
+
+.studio-eyebrow {
+    color: var(--studio-muted);
+    font-size: 0.82rem;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+}
+
+.studio-timeline {
+    display: grid;
+    gap: 1.15rem;
+    padding: clamp(0.75rem, 2vw, 1.5rem);
+    border: 1px solid var(--studio-border);
+    border-radius: 1rem;
+    background: var(--studio-paper);
+}
+
+.studio-song-heading {
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid var(--studio-border);
+}
+
+.studio-song-name {
+    margin: 0;
+    font-size: 1.25rem;
+    overflow-wrap: anywhere;
+}
+
+.track-volume {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) 3.25em;
+    align-items: center;
+    column-gap: 0.75rem;
+    box-sizing: border-box;
+    width: min(100%, 21rem);
+    padding-inline: 0.5rem;
+    color: var(--studio-muted);
+    font-size: 0.875rem;
+}
+
+.track-volume input {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    height: 2rem;
+    margin: 0;
+    accent-color: var(--studio-coral);
+    cursor: pointer;
+}
+
+.track-volume-value {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.studio-editor {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: calc(8rem + env(safe-area-inset-bottom, 0px));
+}
+
+.studio-tip {
+    margin: 0.3rem 0 0;
+    font-size: 0.8rem;
+}
+
+.studio-editor .melody-launcher {
+    position: fixed;
+    inset-inline-end: calc(clamp(1rem, 3vw, 2.5rem) + env(safe-area-inset-right, 0px));
+    bottom: calc(2.5rem + env(safe-area-inset-bottom, 0px));
+    z-index: 20;
+    padding: 0;
+    gap: 0.7rem;
+    background: transparent;
+}
+
+.studio-editor .melody-launcher:hover { background: transparent; }
+
+.melody-launcher-bubble {
+    position: absolute;
+    inset-inline-end: calc(100% + 0.7rem);
+    top: 50%;
+    width: max-content;
+    max-width: min(15rem, 55vw);
+    transform: translateY(-50%);
+    visibility: hidden;
+    pointer-events: none;
+    padding: 0.5rem 0.85rem;
+    border: 1px solid var(--studio-border);
+    border-radius: 999px;
+    background: var(--studio-paper);
+    color: var(--studio-ink);
+    font: 500 0.875rem/1.35 "Roboto", sans-serif;
+}
+
+.melody-launcher-bubble::after {
+    position: absolute;
+    inset-inline-end: -0.3rem;
+    top: calc(50% - 0.25rem);
+    width: 0.5rem;
+    height: 0.5rem;
+    border-top: 1px solid var(--studio-border);
+    border-right: 1px solid var(--studio-border);
+    background: var(--studio-paper);
+    transform: rotate(45deg);
+    content: "";
+}
+
+.studio-editor .melody-launcher:focus-visible {
+    outline: 2px solid var(--studio-coral);
+    outline-offset: 4px;
+}
+
+.melody-launcher img {
+    display: block;
+    width: clamp(3.2rem, 5vw, 3.75rem);
+    height: auto;
+    filter: drop-shadow(0 2px 3px rgb(48 51 45 / 20%));
+    transform-origin: center bottom;
+}
+
+.melody-launcher:focus-visible .melody-launcher-bubble { visibility: visible; }
+
+@media (hover: hover) {
+    .melody-launcher:hover .melody-launcher-bubble { visibility: visible; }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .melody-launcher:hover img {
+        animation: melody-bounce 750ms ease-in-out infinite;
+    }
+}
+
+@keyframes melody-bounce {
+    0%, 100% { transform: translateY(0) scale(1.15); }
+    50% { transform: translateY(-0.55rem) scale(1.2); }
+}

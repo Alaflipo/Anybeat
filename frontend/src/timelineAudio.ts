@@ -4,7 +4,9 @@ import { midiNoteNumber } from "./generalMidi";
 import type { Instrument } from "./generalMidi";
 
 type AudioTrack = {
+    id: string;
     instrument: Instrument;
+    volume?: number;
     notes: readonly { start: number; duration: number; note: string; velocity?: number }[];
 };
 
@@ -19,6 +21,13 @@ type NoteEvent = {
 let context: AudioContext | undefined;
 let processor: Promise<void> | undefined;
 let soundBank: Promise<ArrayBuffer> | undefined;
+
+const expressionController = 11;
+
+function applyTrackVolume(player: WorkletSynthesizer, channel: number, volume: number) {
+    // Send volume through the same MIDI message path as the notes on this channel.
+    player.controllerChange(channel, expressionController, Math.round(volume * 127 / 100));
+}
 
 function loadSoundBank() {
     // Keep the original bytes for later sessions. The worklet takes ownership of each copy.
@@ -41,6 +50,8 @@ export function createTimelineAudio(tracks: readonly AudioTrack[], loopSeconds: 
     let scheduleNotes: (() => void) | undefined;
     let startedAt = 0;
     let stopped = false;
+    const volumes = new Map(tracks.map(({ id, volume }) => [id, volume ?? 100]));
+    const channelsByTrack = new Map<string, number>();
 
     function stopScheduling() {
         window.clearInterval(timer);
@@ -77,18 +88,24 @@ export function createTimelineAudio(tracks: readonly AudioTrack[], loopSeconds: 
             if (stopped) return;
 
             const audibleTracks = tracks.filter(({ notes }) => notes.length > 0);
+            const missingChannels = audibleTracks.length - player.midiChannels.length;
+            if (missingChannels > 0) {
+                for (let index = 0; index < missingChannels; index++) player.addNewChannel();
+                // Wait for the worklet to confirm the new channels before configuring them.
+                await player.getSnapshot();
+                if (stopped) return;
+            }
             const events: NoteEvent[] = [];
-            let nextMelodicChannel = 0;
-            for (const { instrument, notes } of audibleTracks) {
+            for (const [channel, { id, instrument, notes }] of audibleTracks.entries()) {
                 const isDrum = !instrument.startsWith("program:");
-                // Reserve GM channel 10 (zero-based channel 9) for the shared drum kit.
-                if (nextMelodicChannel === 9) nextMelodicChannel++;
-                const channel = isDrum ? 9 : nextMelodicChannel++;
+                // Give each track its own channel so even drum tracks can be mixed separately.
+                const midiChannel = player.midiChannels[channel];
+                midiChannel.setDrums(isDrum);
+                channelsByTrack.set(id, channel);
                 if (!isDrum) {
-                    // The worklet processes channel creation and program changes in message order.
-                    if (channel >= player.midiChannels.length) player.addNewChannel();
                     player.programChange(channel, Number(instrument.slice("program:".length)));
                 }
+                applyTrackVolume(player, channel, volumes.get(id) ?? 100);
 
                 for (const note of notes) {
                     const key = instrument.startsWith("drum:")
@@ -142,6 +159,12 @@ export function createTimelineAudio(tracks: readonly AudioTrack[], loopSeconds: 
 
         elapsedSeconds() {
             return Math.max(offsetSeconds, (context?.currentTime ?? 0) - startedAt);
+        },
+
+        setTrackVolume(trackId: string, volume: number) {
+            volumes.set(trackId, volume);
+            const channel = channelsByTrack.get(trackId);
+            if (synth && channel !== undefined) applyTrackVolume(synth, channel, volume);
         },
 
         async pause() {

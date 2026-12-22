@@ -6,7 +6,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from math import isclose
 from pathlib import Path
-from typing import Annotated, Iterator, Self
+from typing import Annotated, Iterator, Literal, Self
 from uuid import uuid4
 
 import httpx
@@ -46,6 +46,7 @@ class Track(SongData):
     name: str
     instrument: str
     blocks: list[NoteBlock]
+    volume: Annotated[int, Field(ge=0, le=100)] | None = None
 
     @field_validator("instrument")
     @classmethod
@@ -82,10 +83,25 @@ class Song(SongData):
         return self
 
     def storage_payload(self) -> str:
-        return self.model_dump_json(exclude={"name", "id"}, exclude_none=True)
+        return self.model_dump_json(exclude={"name", "id", "chat"}, exclude_none=True)
 
 
-class SavedSong(Song):
+class ChatTurn(SongData):
+    description: Annotated[str, Field(min_length=1, max_length=500)]
+    reply: str | None = None
+
+
+class SongChat(SongData):
+    memoryName: Annotated[str, Field(min_length=1, max_length=80)]
+    provider: Literal["ollama", "openai"]
+    turns: list[ChatTurn]
+
+
+class SongSave(Song):
+    chat: SongChat | None = None
+
+
+class SavedSong(SongSave):
     id: str
     generationPrompt: str | None = None
 
@@ -99,6 +115,10 @@ class GenerationRequest(SongData):
         if not value.strip():
             raise ValueError("Generation prompt cannot be blank")
         return value
+
+
+class RevisionRequest(GenerationRequest):
+    sourceSong: Song
 
 
 class SongSummary(BaseModel):
@@ -129,13 +149,16 @@ def initialize_library(path: Path) -> None:
                 payload TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                generation_prompt TEXT
+                generation_prompt TEXT,
+                chat TEXT
             )
             """
         )
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(songs)")}
         if "generation_prompt" not in columns:
             connection.execute("ALTER TABLE songs ADD COLUMN generation_prompt TEXT")
+        if "chat" not in columns:
+            connection.execute("ALTER TABLE songs ADD COLUMN chat TEXT")
 
 
 def timestamp() -> str:
@@ -192,6 +215,22 @@ SONG_INSTRUCTIONS = (
     "within each track. Starts and durations are seconds; every block must fit in the loop. "
     "Use null velocity when no velocity is needed."
 )
+
+
+def revision_input(data: RevisionRequest) -> str:
+    return (
+        "Revise the current Anybeat Song according to the requested change. Return the complete Song. "
+        "Preserve the title, track and note IDs, and musical details wherever the change does not require edits.\n\n"
+        f"Current Song (JSON):\n{data.sourceSong.model_dump_json(exclude_none=True)}\n\n"
+        f"Requested change:\n{data.prompt}"
+    )
+
+
+def preserve_track_volumes(song: Song, source: Song) -> Song:
+    volumes = {track.id: track.volume for track in source.tracks}
+    for track in song.tracks:
+        track.volume = volumes.get(track.id)
+    return song
 
 
 def generate_song(prompt: str) -> Song:
@@ -294,20 +333,35 @@ def generate_and_save_song_with_ollama(data: GenerationRequest, request: Request
     return save_song(song, request.app.state.song_db_path, data.prompt)
 
 
-def save_song(song: Song, path: Path, generation_prompt: str | None = None) -> SavedSong:
+@router.post("/revise", response_model_exclude_none=True)
+def revise_song(data: RevisionRequest) -> Song:
+    return preserve_track_volumes(generate_song(revision_input(data)), data.sourceSong)
+
+
+@router.post("/revise/ollama", response_model_exclude_none=True)
+def revise_song_with_ollama(data: RevisionRequest) -> Song:
+    return preserve_track_volumes(generate_song_with_ollama(revision_input(data)), data.sourceSong)
+
+
+def save_song(
+    song: Song,
+    path: Path,
+    generation_prompt: str | None = None,
+    chat: SongChat | None = None,
+) -> SavedSong:
     song_id = str(uuid4())
     now = timestamp()
     with connect(path) as connection:
         connection.execute(
-            "INSERT INTO songs (id, name, payload, created_at, updated_at, generation_prompt) VALUES (?, ?, ?, ?, ?, ?)",
-            (song_id, song.name, song.storage_payload(), now, now, generation_prompt),
+            "INSERT INTO songs (id, name, payload, created_at, updated_at, generation_prompt, chat) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (song_id, song.name, song.storage_payload(), now, now, generation_prompt, chat.model_dump_json() if chat else None),
         )
-    return SavedSong(id=song_id, generationPrompt=generation_prompt, **song.model_dump())
+    return SavedSong(id=song_id, generationPrompt=generation_prompt, chat=chat, **song.model_dump(exclude={"chat"}))
 
 
 @router.post("", status_code=201, response_model_exclude_none=True)
-def create_song(song: Song, request: Request) -> SavedSong:
-    return save_song(song, request.app.state.song_db_path)
+def create_song(song: SongSave, request: Request) -> SavedSong:
+    return save_song(song, request.app.state.song_db_path, chat=song.chat)
 
 
 @router.get("")
@@ -323,22 +377,32 @@ def list_songs(request: Request) -> list[SongSummary]:
 def load_song(song_id: str, request: Request) -> SavedSong:
     with connect(request.app.state.song_db_path) as connection:
         row = connection.execute(
-            "SELECT name, payload, generation_prompt FROM songs WHERE id = ?", (song_id,)
+            "SELECT name, payload, generation_prompt, chat FROM songs WHERE id = ?", (song_id,)
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Song not found")
-    return SavedSong(id=song_id, name=row["name"], generationPrompt=row["generation_prompt"], **json.loads(row["payload"]))
+    chat = SongChat.model_validate_json(row["chat"]) if row["chat"] is not None else None
+    return SavedSong(id=song_id, name=row["name"], generationPrompt=row["generation_prompt"], chat=chat, **json.loads(row["payload"]))
+
+
+@router.delete("/{song_id}", status_code=204)
+def delete_song(song_id: str, request: Request) -> None:
+    with connect(request.app.state.song_db_path) as connection:
+        connection.execute("DELETE FROM songs WHERE id = ?", (song_id,))
 
 
 @router.put("/{song_id}", response_model_exclude_none=True)
-def update_song(song_id: str, song: Song, request: Request) -> SavedSong:
+def update_song(song_id: str, song: SongSave, request: Request) -> SavedSong:
     payload = song.storage_payload()
     with connect(request.app.state.song_db_path) as connection:
-        result = connection.execute(
-            "UPDATE songs SET name = ?, payload = ?, updated_at = ? WHERE id = ?",
-            (song.name, payload, timestamp(), song_id),
-        )
-        if result.rowcount == 0:
+        row = connection.execute(
+            """
+            UPDATE songs SET name = ?, payload = ?, updated_at = ?, chat = COALESCE(?, chat)
+            WHERE id = ? RETURNING generation_prompt, chat
+            """,
+            (song.name, payload, timestamp(), song.chat.model_dump_json() if song.chat else None, song_id),
+        ).fetchone()
+        if row is None:
             raise HTTPException(status_code=404, detail="Song not found")
-        row = connection.execute("SELECT generation_prompt FROM songs WHERE id = ?", (song_id,)).fetchone()
-    return SavedSong(id=song_id, generationPrompt=row["generation_prompt"], **song.model_dump())
+    chat = SongChat.model_validate_json(row["chat"]) if row["chat"] is not None else None
+    return SavedSong(id=song_id, generationPrompt=row["generation_prompt"], chat=chat, **song.model_dump(exclude={"chat"}))

@@ -4,6 +4,7 @@ import type { KeyboardEvent, PointerEvent } from "react";
 
 type DraggableSoundBlockProps = {
     note: string;
+    colors: { background: string; foreground: string };
     label?: string;
     showLabel?: boolean;
     start: number;
@@ -18,19 +19,8 @@ type DraggableSoundBlockProps = {
 const minimumResizeSeconds = 0.05;
 type DragMode = "move" | "left" | "right";
 
-// Color follows the note letter across octaves and accidentals.
-const noteColors: Partial<Record<string, { bgcolor: string; color: string }>> = {
-    C: { bgcolor: "#A7E3B8", color: "#17482A" },
-    D: { bgcolor: "#A1D7F5", color: "#153F5A" },
-    E: { bgcolor: "#B9BDF5", color: "#2E316C" },
-    F: { bgcolor: "#DBB4F3", color: "#4E2563" },
-    G: { bgcolor: "#F4A8AD", color: "#682630" },
-    A: { bgcolor: "#F7BD91", color: "#633616" },
-    B: { bgcolor: "#F5DB86", color: "#5A430F" },
-};
-
 export default function DraggableSoundBlock({
-    note, label = note, showLabel = true, start, duration, lane, loopSeconds, disabled, onEdit, onTimingChange,
+    note, colors, label = note, showLabel = true, start, duration, lane, loopSeconds, disabled, onEdit, onTimingChange,
 }: DraggableSoundBlockProps) {
     const [preview, setPreview] = useState<{ mode: DragMode; start: number; duration: number } | null>(null);
     const block = useRef<HTMLDivElement>(null);
@@ -177,10 +167,9 @@ export default function DraggableSoundBlock({
                 width: `${visibleDuration / loopSeconds * 100}%`,
                 top: lane * 50 + 5,
                 height: 40,
-                borderRadius: 1,
-                bgcolor: "action.selected",
-                color: "text.primary",
-                ...noteColors[note.charAt(0).toUpperCase()],
+                borderRadius: 2,
+                bgcolor: colors.background,
+                color: colors.foreground,
                 boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.1)",
                 display: "grid",
                 placeItems: "center",

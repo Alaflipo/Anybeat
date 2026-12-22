@@ -1,4 +1,5 @@
 import AddIcon from "@mui/icons-material/Add";
+import DeleteIcon from "@mui/icons-material/Delete";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import PauseIcon from "@mui/icons-material/Pause";
 import ReplayIcon from "@mui/icons-material/Replay";
@@ -16,6 +17,13 @@ const playheadPosition = "var(--seek-preview, var(--seek-position, var(--playhea
 
 // One note block. Start and duration are measured in seconds relative to the shared loop.
 // The note is written as a pitch such as C4.
+const trackColors = [
+    { background: "#edc9be", foreground: "#793b2d" },
+    { background: "#dce3d0", foreground: "#475c35" },
+    { background: "#eaddc2", foreground: "#6a512a" },
+    { background: "#e4dbe9", foreground: "#634c76" },
+];
+
 export type SoundBlock = {
     id: string;
     start: number;
@@ -29,6 +37,7 @@ export type SoundTrack = {
     id: string;
     name: string;
     instrument: Instrument;
+    volume?: number;
     blocks: readonly SoundBlock[];
 };
 
@@ -36,8 +45,11 @@ type SoundTimelineProps = {
     tracks: readonly SoundTrack[];
     loopSeconds: number;
     onTrackAdd: () => void;
+    onTrackDelete: (trackId: string) => void;
     onInstrumentChange: (trackId: string, instrument: Instrument) => void;
+    onTrackVolumeChange: (trackId: string, volume: number) => void;
     onBlockAdd: (trackId: string, note: string) => void;
+    onBlockDelete: (trackId: string, blockId: string) => void;
     onBlockNoteChange: (trackId: string, blockId: string, note: string) => void;
     onBlockTimingChange: (trackId: string, blockId: string, start: number, duration: number) => void;
 };
@@ -81,7 +93,8 @@ function layoutBlocks(blocks: readonly SoundBlock[], loopSeconds: number) {
 }
 
 export default function SoundTimeline({
-    tracks, loopSeconds, onTrackAdd, onInstrumentChange, onBlockAdd, onBlockNoteChange, onBlockTimingChange,
+    tracks, loopSeconds, onTrackAdd, onTrackDelete, onInstrumentChange, onTrackVolumeChange,
+    onBlockAdd, onBlockDelete, onBlockNoteChange, onBlockTimingChange,
 }: SoundTimelineProps) {
     // The timeline element holds one CSS position inherited by all the playheads.
     const timeline = useRef<HTMLDivElement>(null);
@@ -92,6 +105,7 @@ export default function SoundTimeline({
     const [noteTarget, setNoteTarget] = useState<{ trackId: string; blockId?: string } | null>(null);
     const noteTrack = tracks.find(({ id }) => id === noteTarget?.trackId);
     const isEditingDrumKit = noteTrack?.instrument === "drum-kit";
+    const isFixedDrum = noteTrack?.instrument.startsWith("drum:") ?? false;
     const editedBlock = noteTrack?.blocks.find(({ id }) => id === noteTarget?.blockId);
     const [error, setError] = useState("");
     const mixStatus = active?.trackId === null ? active.status : "stopped";
@@ -304,7 +318,7 @@ export default function SoundTimeline({
                 </Button>
                 {mixStatus !== "stopped" && <Button startIcon={<ReplayIcon />} onClick={reset}>Reset</Button>}
                 <Typography variant="body2" color="text.secondary">
-                    {loopSeconds} s loop
+                    {tracks.length} {tracks.length === 1 ? "track" : "tracks"} · {loopSeconds} s loop
                 </Typography>
             </Stack>
 
@@ -380,7 +394,8 @@ export default function SoundTimeline({
                     }} />}
                 </Box>
 
-                {arrangedTracks.map(({ id, name, instrument, notes, laneCount }) => {
+                {arrangedTracks.map(({ id, name, instrument, volume = 100, notes, laneCount }, index) => {
+                    const colors = trackColors[index % trackColors.length];
                     const drumKey = instrument.startsWith("drum:") ? Number(instrument.slice("drum:".length)) : null;
                     const soloStatus = active?.trackId === id ? active.status : "stopped";
                     const soloPlaying = soloStatus === "playing" || soloStatus === "pausing";
@@ -388,7 +403,7 @@ export default function SoundTimeline({
 
                     return (
                         <Stack component="section" key={id} spacing={1}>
-                            <Stack direction="row" spacing={2} sx={{ alignItems: "center", justifyContent: "space-between" }}>
+                            <Stack direction="row" spacing={2} useFlexGap sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
                                 <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
                                     <IconButton
                                         size="small"
@@ -429,19 +444,53 @@ export default function SoundTimeline({
                                         onChange={(_, value) => {
                                             if (canEdit()) onInstrumentChange(id, value);
                                         }}
-                                        sx={{ width: { xs: 170, sm: 245 } }}
+                                        sx={{ width: { xs: 150, sm: 245 } }}
                                     />
+                                    <span title={tracks.length === 1 ? "A Song needs at least one track" : undefined}>
+                                        <IconButton
+                                            size="small"
+                                            color="error"
+                                            aria-label={`Delete track ${name}`}
+                                            title={`Delete track ${name}`}
+                                            disabled={editingLocked || tracks.length === 1}
+                                            onClick={() => {
+                                                if (!canEdit()) return;
+                                                if (playback.current?.trackId === id) endPlayback();
+                                                onTrackDelete(id);
+                                            }}
+                                        >
+                                            <DeleteIcon fontSize="small" />
+                                        </IconButton>
+                                    </span>
                                 </Stack>
                             </Stack>
 
+                            <label className="track-volume">
+                                <span>Volume</span>
+                                <input
+                                    type="range"
+                                    aria-label={`Volume for ${name}`}
+                                    aria-valuetext={`${volume}%`}
+                                    value={volume}
+                                    min={0}
+                                    max={100}
+                                    step={1}
+                                    onChange={(event) => {
+                                        const value = event.currentTarget.valueAsNumber;
+                                        onTrackVolumeChange(id, value);
+                                        playback.current?.audio.setTrackVolume(id, value);
+                                    }}
+                                />
+                                <span className="track-volume-value" aria-hidden="true">{volume}%</span>
+                            </label>
                             <Box
                                 sx={{
                                     position: "relative",
                                     height: laneCount * 50,
-                                    bgcolor: "action.hover",
+                                    bgcolor: "#f4f2ee",
                                     border: 1,
                                     borderColor: "divider",
-                                    borderRadius: 1,
+                                    borderRadius: 2,
                                     // Repeat a thin line at each labeled interval.
                                     backgroundImage: secondWidth
                                         ? "linear-gradient(to left, rgba(127,127,127,0.2) 1px, transparent 1px)"
@@ -453,6 +502,7 @@ export default function SoundTimeline({
                                     <DraggableSoundBlock
                                         key={blockId}
                                         note={note}
+                                        colors={colors}
                                         label={instrument === "drum-kit"
                                             ? instruments.get(`drum:${midiNoteNumber(note)}`)
                                             : drumKey === null ? undefined : instruments.get(instrument)}
@@ -462,9 +512,9 @@ export default function SoundTimeline({
                                         lane={lane}
                                         loopSeconds={loopSeconds}
                                         disabled={editingLocked}
-                                        onEdit={drumKey === null ? () => {
+                                        onEdit={() => {
                                             if (canEdit()) setNoteTarget({ trackId: id, blockId });
-                                        } : undefined}
+                                        }}
                                         onTimingChange={(nextStart, nextDuration) => {
                                             if (canEdit()) onBlockTimingChange(id, blockId, nextStart, nextDuration);
                                         }}
@@ -504,7 +554,11 @@ export default function SoundTimeline({
                     initialNote={editedBlock?.note}
                     isDrumKit={isEditingDrumKit}
                     onClose={() => setNoteTarget(null)}
-                    onSave={(note) => {
+                    onDelete={editedBlock ? () => {
+                        if (canEdit()) onBlockDelete(noteTrack.id, editedBlock.id);
+                        setNoteTarget(null);
+                    } : undefined}
+                    onSave={isFixedDrum ? undefined : (note) => {
                         if (canEdit() && validLoop) {
                             if (editedBlock && editedBlock.note !== note) {
                                 onBlockNoteChange(noteTrack.id, editedBlock.id, note);

@@ -5,7 +5,9 @@ export type SongSummary = {
     name: string;
 };
 
-export type SavedSong = Song & { id: string };
+export type ChatTurn = { description: string; reply?: string };
+export type SongChat = { memoryName: string; provider: GenerationProvider; turns: ChatTurn[] };
+export type SavedSong = Song & { id: string; chat?: SongChat };
 
 async function request(path: string, options?: RequestInit, timeoutMs = 15_000) {
     const response = await fetch(`/api/songs${path}`, {
@@ -27,11 +29,11 @@ async function request(path: string, options?: RequestInit, timeoutMs = 15_000) 
     return response;
 }
 
-export async function saveSong({ name, loopSeconds, tracks }: Song, id?: string): Promise<SongSummary> {
+export async function saveSong({ name, loopSeconds, tracks }: Song, id?: string, chat?: SongChat): Promise<SavedSong> {
     const response = await request(id === undefined ? "" : `/${encodeURIComponent(id)}`, {
         method: id === undefined ? "POST" : "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, loopSeconds, tracks }),
+        body: JSON.stringify({ name, loopSeconds, tracks, chat }),
     });
     return response.json();
 }
@@ -40,19 +42,32 @@ export async function listSongs(): Promise<SongSummary[]> {
     return (await request("")).json();
 }
 
-export async function loadSong(id: string): Promise<Song> {
+export async function loadSong(id: string): Promise<SavedSong> {
     return (await request(`/${encodeURIComponent(id)}`)).json();
+}
+
+export async function deleteSong(id: string): Promise<void> {
+    await request(`/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export type GenerationProvider = "openai" | "ollama";
 
-export async function generateSong(prompt: string, provider: GenerationProvider): Promise<SavedSong> {
-    const path = provider === "ollama" ? "/generate/ollama" : "/generate";
+async function requestArrangement(path: string, provider: GenerationProvider, body: object) {
+    const endpoint = provider === "ollama" ? `${path}/ollama` : path;
     const timeoutMs = provider === "ollama" ? 120_000 : 60_000;
-    const response = await request(path, {
+    const response = await request(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify(body),
     }, timeoutMs);
     return response.json();
+}
+
+export async function generateSong(prompt: string, provider: GenerationProvider): Promise<SavedSong> {
+    return requestArrangement("/generate", provider, { prompt });
+}
+
+export async function reviseSong(prompt: string, provider: GenerationProvider, source: Song): Promise<Song> {
+    const { name, loopSeconds, tracks } = source;
+    return requestArrangement("/revise", provider, { prompt, sourceSong: { name, loopSeconds, tracks } });
 }
